@@ -453,6 +453,19 @@ class ConfigProvider(DeckProvider):
         items = [{"id": "cur", "label": c.get("ssid") or "sem rede",
                   "sub": f"{c.get('ip', '')} · {c.get('state', '')}",
                   "right": f"{h.get('rssi', 0)} dBm" if h.get("rssi") else "", "color": "#4BE38A", "bg": "#0E1A14"}]
+        on = self.app.relay_enabled() if hasattr(self.app, "relay_enabled") else False
+        rl = getattr(self.app, "relay", None)
+        if rl and rl.cfg is not None or on:
+            using = bool(h.get("relay"))
+            sub = ("a ligar pela Internet agora" if using else "em casa: não é usado · fora de casa: pela Internet") \
+                if on else "desligado: fora de casa o cubo não se liga ao uConsole"
+            items.insert(0, {"id": "relay", "label": "Internet fora de casa (relay)", "sub": sub,
+                             "right": "Ligado" if on else "Desligado", "color": "#B070FF" if on else "#8A97A8",
+                             "bg": "#1E1630" if on else None,
+                             **({"confirm": "Desligar o relay? Fora de casa o cubo deixa de se ligar ao uConsole."}
+                                if on else {})})
+            if items[0].get("bg") is None:
+                items[0].pop("bg")
         for n in saved:
             if n == c.get("ssid"):
                 continue
@@ -504,6 +517,10 @@ class ConfigProvider(DeckProvider):
 
     def on_tap(self, item: str):
         s = self.session
+        if item == "relay" and hasattr(self.app, "set_relay_enabled"):   # interruptor do relay (cubo e dashd)
+            on = not self.app.relay_enabled()
+            self.app.set_relay_enabled(on)
+            return "Relay ligado" if on else "Relay desligado"
         if item.startswith("del:"):
             s.send({"t": "wifi", "del": item[4:]})
             self._asked.pop("cfg?", None)

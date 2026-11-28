@@ -32,6 +32,7 @@
 #include "link.h"
 #include "mbedtls/base64.h"
 #include "net.h"
+#include "relay.h"
 #include "plot.h"
 #include "power.h"
 #include "sd.h"
@@ -304,8 +305,10 @@ static void bl_set(int v)
     s_bl_pending = v;
 }
 
+static void mem_watch(const char *ctx);
 static void bl_apply_cb(lv_timer_t *t)
 {
+    mem_watch("lvgl");
     int v = s_bl_pending;
     if (v < 0) return;
     s_bl_pending = -1;
@@ -349,6 +352,7 @@ static void fr_task(void *arg)
         anim_lock();
         f->fn(f, (uint32_t *)f->buf[f->front ^ 1], f->stride);
         anim_unlock();
+        mem_watch("quadro");
         s_pf_draw += esp_timer_get_time() - t0;
         s_pf_dn++;
         f->state = FR_READY;
@@ -477,8 +481,66 @@ static const lv_image_dsc_t *icon_cached(const char *rel)
 
 // ------------------------------------------------------------------------------------------ envio
 
+// ---- "a pensar": depois de um toque, se o dashd demorar, um spinner ao centro até chegar a resposta (ou 6 s).
+// Um 2.º toque no mesmo sítio enquanto se espera é ignorado (não abre duas vezes).
+static lv_obj_t *s_busy;
+static lv_timer_t *s_busy_tm;
+static int64_t s_busy_t0;
+static char s_busy_key[48];
+static bool s_busy_upd;   // um "update" também conta como resposta (botões: mudam a tela aberta)
+
+static void busy_end(void)
+{
+    s_busy_t0 = 0;
+    s_busy_key[0] = '\0';
+    if (s_busy_tm) lv_timer_delete(s_busy_tm);
+    s_busy_tm = NULL;
+    if (s_busy) lv_obj_delete(s_busy);
+    s_busy = NULL;
+}
+
+static void busy_tick(lv_timer_t *t)
+{
+    (void)t;
+    int64_t el = esp_timer_get_time() - s_busy_t0;
+    if (!s_busy_t0 || el > 6000000) {
+        busy_end();
+        return;
+    }
+    if (!s_busy && el > 250000) {   // respostas rápidas não mostram nada
+        s_busy = box(lv_layer_top(), 0x0D1117, LV_RADIUS_CIRCLE);
+        lv_obj_set_size(s_busy, 96, 96);
+        lv_obj_set_style_bg_opa(s_busy, LV_OPA_80, 0);
+        lv_obj_center(s_busy);
+        lv_obj_remove_flag(s_busy, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *sp = lv_spinner_create(s_busy);
+        lv_spinner_set_anim_params(sp, 900, 240);
+        lv_obj_set_size(sp, 64, 64);
+        lv_obj_center(sp);
+        lv_obj_remove_flag(sp, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_arc_width(sp, 7, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(sp, 7, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(sp, lv_color_hex(0x26313E), LV_PART_MAIN);
+        lv_obj_set_style_arc_color(sp, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+    }
+}
+
+static bool busy_start(const char *kind, const char *val)
+{
+    char key[48];
+    snprintf(key, sizeof(key), "%s:%s", kind, val ? val : "");
+    bool dedupe = !strcmp(kind, "tap") || !strcmp(kind, "btn");   // voltar/deslizar repetidos são de propósito
+    if (dedupe && s_busy_t0 && !strcmp(key, s_busy_key) && esp_timer_get_time() - s_busy_t0 < 6000000) return false;
+    s_busy_t0 = esp_timer_get_time();
+    strlcpy(s_busy_key, key, sizeof(s_busy_key));
+    s_busy_upd = !strcmp(kind, "btn");   // toques em boxes esperam por uma tela nova (os updates periódicos não contam)
+    if (!s_busy_tm) s_busy_tm = lv_timer_create(busy_tick, 50, NULL);
+    return true;
+}
+
 static void send_tap(const char *kind, const char *key, const char *val)
 {
+    if (strcmp(kind, "slider") && !busy_start(kind, val)) return;   // 2.º toque igual enquanto espera: ignorado
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "t", kind);
     cJSON_AddStringToObject(o, "id", s_id);
@@ -819,7 +881,9 @@ static void hdr_refresh(void)
     uint32_t wc = ni.rssi == 0 ? 0x3A424D : ni.rssi > -60 ? C_OK : ni.rssi > -72 ? C_WARN : C_ERR;
     lv_obj_set_style_text_color(s_wifi, lv_color_hex(wc), 0);
     bool online = link_host_alive() || net_ws_connected();
-    lv_obj_set_style_bg_color(s_link, lv_color_hex(online ? (link_active() == LINK_USB ? C_ACCENT : C_OK) : C_ERR), 0);
+    // ponto da ligação: verde em casa, lilás pelo relay (Internet), azul pela USB, vermelho sem o uConsole
+    uint32_t lc = !online ? C_ERR : link_active() == LINK_USB ? C_ACCENT : net_via_relay() ? 0xB070FF : C_OK;
+    lv_obj_set_style_bg_color(s_link, lv_color_hex(lc), 0);
 
     power_info_t p;
     power_get(&p);
@@ -1003,6 +1067,7 @@ static void boot_anim(lv_timer_t *t)
     fr_submit(f, sec);
 }
 
+static void boot_tap_cb(lv_event_t *e);
 static void boot_show_mode(bool away)
 {
     if (s_boot_cv) return;
@@ -1015,6 +1080,10 @@ static void boot_show_mode(bool away)
     if (!fr_open(&s_boot_fr, s_scr, BOOT_W, BOOT_H, boot_draw_fn)) return;
     s_boot_cv = s_boot_fr.cv;
     lv_obj_set_pos(s_boot_cv, 0, HDR_H);
+    lv_obj_add_flag(s_boot_cv, LV_OBJ_FLAG_CLICKABLE);   // um toque abre as redes Wi-Fi (sem o uConsole)
+    lv_obj_add_event_cb(s_boot_cv, boot_tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *hint = label(s_boot_cv, "Toque para escolher a rede Wi-Fi", &deck_font_16, 0x6A7488);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -10);
     s_boot_min = s_boot_first;
     s_boot_first = false;
     s_boot_exit = false;
@@ -1357,9 +1426,13 @@ static void input_changed(lv_event_t *e)
     input_count();
 }
 
+// teclado reutilizável (tela "input", Wi-Fi do cubo): ✓ chama ok(texto) se houver texto
+typedef void (*kb_ok_t)(const char *text);
+
 static void input_kb(lv_event_t *e)
 {
     lv_obj_t *kb = lv_event_get_target(e);
+    kb_ok_t ok = (kb_ok_t)lv_event_get_user_data(e);
     uint32_t b = lv_buttonmatrix_get_selected_button(kb);
     const char *txt = b == LV_BUTTONMATRIX_BUTTON_NONE ? NULL : lv_buttonmatrix_get_button_text(kb, b);
     if (txt && !strcmp(txt, KB_ACC)) {
@@ -1367,21 +1440,57 @@ static void input_kb(lv_event_t *e)
         return;
     }
     if (txt && !strcmp(txt, LV_SYMBOL_OK)) {
-        const char *t = s_in_ta ? lv_textarea_get_text(s_in_ta) : "";
-        if (!t[0]) return;
-        cJSON *o = cJSON_CreateObject();
-        cJSON_AddStringToObject(o, "t", "input");
-        cJSON_AddStringToObject(o, "id", s_id);
-        cJSON_AddStringToObject(o, "text", t);
-        link_send(o);
-        cJSON_Delete(o);
-        s_draft[0] = '\0';   // enviado: a próxima mensagem começa vazia (o texto fica à vista até o dashd responder)
-        s_draft_id[0] = '\0';
+        lv_obj_t *ta = lv_keyboard_get_textarea(kb);
+        const char *t = ta ? lv_textarea_get_text(ta) : "";
+        if (t[0] && ok) ok(t);
         return;
     }
     lv_keyboard_def_event_cb(e);
     if (lv_keyboard_get_mode(kb) == LV_KEYBOARD_MODE_TEXT_UPPER && txt && strlen(txt) == 1 && txt[0] >= 'A' && txt[0] <= 'Z')
         lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);   // maiúscula só para uma letra (como nos telemóveis)
+}
+
+static lv_obj_t *kb_make(lv_obj_t *parent, lv_obj_t *ta, kb_ok_t ok)
+{
+    lv_obj_t *kb = lv_keyboard_create(parent);
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_LOWER, (const char **)KB_LOWER, KB_CTRL_ABC);
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_UPPER, (const char **)KB_UPPER, KB_CTRL_ABC);
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_SPECIAL, (const char **)KB_SPECIAL, KB_CTRL_SPEC);
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_USER_1, (const char **)KB_ACCENT, KB_CTRL_SPEC);
+    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_keyboard_set_popovers(kb, false);
+    lv_keyboard_set_textarea(kb, ta);
+    lv_obj_remove_event_cb(kb, lv_keyboard_def_event_cb);
+    lv_obj_add_event_cb(kb, input_kb, LV_EVENT_VALUE_CHANGED, (void *)ok);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(kb, 0, 0);
+    lv_obj_set_style_pad_all(kb, 0, 0);
+    lv_obj_set_style_pad_gap(kb, 5, 0);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(0x1F2833), LV_PART_ITEMS);
+    lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(0x2A3442), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(C_ACCENT), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(kb, lv_color_hex(C_TEXT), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(kb, lv_color_hex(C_TEXT), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_text_font(kb, &deck_font_20, LV_PART_ITEMS);
+    lv_obj_set_style_radius(kb, 8, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(kb, 0, LV_PART_ITEMS);
+    lv_obj_set_style_shadow_width(kb, 0, LV_PART_ITEMS);
+    return kb;
+}
+
+static void input_send_ok(const char *t)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "t", "input");
+    cJSON_AddStringToObject(o, "id", s_id);
+    cJSON_AddStringToObject(o, "text", t);
+    link_send(o);
+    cJSON_Delete(o);
+    s_draft[0] = '\0';   // enviado: a próxima mensagem começa vazia (o texto fica à vista até o dashd responder)
+    s_draft_id[0] = '\0';
 }
 
 static void build_input(const cJSON *scr)
@@ -1434,34 +1543,9 @@ static void build_input(const cJSON *scr)
     lv_obj_align(s_in_cnt, LV_ALIGN_BOTTOM_RIGHT, -10, -4);
     input_count();
 
-    s_in_kb = lv_keyboard_create(s_body);
+    s_in_kb = kb_make(s_body, s_in_ta, input_send_ok);
     lv_obj_set_size(s_in_kb, lv_pct(100), LV_PCT(100));
     lv_obj_set_flex_grow(s_in_kb, 1);
-    lv_keyboard_set_map(s_in_kb, LV_KEYBOARD_MODE_TEXT_LOWER, (const char **)KB_LOWER, KB_CTRL_ABC);
-    lv_keyboard_set_map(s_in_kb, LV_KEYBOARD_MODE_TEXT_UPPER, (const char **)KB_UPPER, KB_CTRL_ABC);
-    lv_keyboard_set_map(s_in_kb, LV_KEYBOARD_MODE_SPECIAL, (const char **)KB_SPECIAL, KB_CTRL_SPEC);
-    lv_keyboard_set_map(s_in_kb, LV_KEYBOARD_MODE_USER_1, (const char **)KB_ACCENT, KB_CTRL_SPEC);
-    lv_keyboard_set_mode(s_in_kb, LV_KEYBOARD_MODE_TEXT_LOWER);
-    lv_keyboard_set_popovers(s_in_kb, false);
-    lv_keyboard_set_textarea(s_in_kb, s_in_ta);
-    lv_obj_remove_event_cb(s_in_kb, lv_keyboard_def_event_cb);
-    lv_obj_add_event_cb(s_in_kb, input_kb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_flag(s_in_kb, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_set_style_bg_color(s_in_kb, lv_color_hex(C_BG), 0);
-    lv_obj_set_style_bg_opa(s_in_kb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_in_kb, 0, 0);
-    lv_obj_set_style_pad_all(s_in_kb, 0, 0);
-    lv_obj_set_style_pad_gap(s_in_kb, 5, 0);
-    lv_obj_set_style_bg_color(s_in_kb, lv_color_hex(0x1F2833), LV_PART_ITEMS);
-    lv_obj_set_style_bg_opa(s_in_kb, LV_OPA_COVER, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(s_in_kb, lv_color_hex(0x2A3442), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(s_in_kb, lv_color_hex(C_ACCENT), LV_PART_ITEMS | LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(s_in_kb, lv_color_hex(C_TEXT), LV_PART_ITEMS);
-    lv_obj_set_style_text_color(s_in_kb, lv_color_hex(C_TEXT), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_text_font(s_in_kb, &deck_font_20, LV_PART_ITEMS);
-    lv_obj_set_style_radius(s_in_kb, 8, LV_PART_ITEMS);
-    lv_obj_set_style_border_width(s_in_kb, 0, LV_PART_ITEMS);
-    lv_obj_set_style_shadow_width(s_in_kb, 0, LV_PART_ITEMS);
 }
 
 // ---- "log": linhas de texto (as mais recentes em baixo); num update, "append" acrescenta
@@ -1792,6 +1876,7 @@ static void apply_screen(bool fresh)
 
 static void show_screen(const cJSON *msg)
 {
+    mem_mark("1.a tela");
     plot_live_forget();   // tela nova (ou outra página): a imagem antiga da câmara não fica
     cJSON_Delete(s_screen);
     s_screen = cJSON_Duplicate(msg, true);
@@ -2626,6 +2711,272 @@ bool ui_pomo_key(int key, int ev)
     return used;
 }
 
+// ------------------------------------------------------------------------------------ Wi-Fi no cubo
+// "Redes Wi-Fi": escolher e guardar uma rede no próprio cubo (sem o uConsole: num café, no hotspot do telemóvel).
+// Lista da última procura (sinal, protegida, guardada), "Procurar", palavra-passe com o teclado e o estado da
+// ligação. Abre-se com um toque no ecrã offline ou com {"t":"wifiui"}.
+// (s_wifi é o ícone do cabeçalho: nomes próprios para não se juntarem em silêncio)
+static lv_obj_t *s_wfu, *s_wfu_list, *s_wfu_st, *s_wfu_pw, *s_wfu_ta;
+static lv_timer_t *s_wfu_tm;
+static uint32_t s_wfu_age = UINT32_MAX;
+static char s_wfu_sel[33];
+static int64_t s_wfu_wait;   // à espera de ligar a s_wfu_sel (desde)
+EXT_RAM_BSS_ATTR static net_ap_t s_wfu_aps[24];
+
+static void wifi_close_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_wfu_tm) lv_timer_delete(s_wfu_tm);
+    s_wfu_tm = NULL;
+    if (s_wfu) lv_obj_delete(s_wfu);
+    s_wfu = s_wfu_list = s_wfu_st = s_wfu_pw = s_wfu_ta = NULL;
+}
+
+static void wifi_scan_cb(lv_event_t *e)
+{
+    (void)e;
+    net_scan_request();
+    if (s_wfu_st) lv_label_set_text(s_wfu_st, "A procurar redes...");
+}
+
+static lv_obj_t *wifi_button(lv_obj_t *parent, const char *txt, uint32_t bg, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *b = box(parent, bg, 14);
+    lv_obj_set_size(b, LV_SIZE_CONTENT, 48);
+    lv_obj_set_style_pad_hor(b, 18, 0);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x30404E), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+    lv_obj_t *l = label(b, txt, &deck_font_20, C_TEXT);
+    lv_obj_center(l);
+    return b;
+}
+
+static void wifi_pw_close(void)
+{
+    if (s_wfu_pw) lv_obj_delete(s_wfu_pw);
+    s_wfu_pw = s_wfu_ta = NULL;
+}
+
+static void wifi_connect_to(const char *ssid, const char *pass)
+{
+    strlcpy(s_wfu_sel, ssid, sizeof(s_wfu_sel));
+    if (net_wifi_add(ssid, pass)) {
+        s_wfu_wait = esp_timer_get_time();
+        if (s_wfu_st) lv_label_set_text_fmt(s_wfu_st, "A ligar a %s...", ssid);
+    } else if (s_wfu_st) {
+        lv_label_set_text(s_wfu_st, "Nome ou palavra-passe inválidos");
+    }
+}
+
+static void wifi_pw_ok(const char *text)
+{
+    char ssid[33];
+    strlcpy(ssid, s_wfu_sel, sizeof(ssid));
+    wifi_pw_close();
+    wifi_connect_to(ssid, text);
+}
+
+static void wifi_pw_back_cb(lv_event_t *e)
+{
+    (void)e;
+    wifi_pw_close();
+}
+
+static void wifi_forget_cb(lv_event_t *e)
+{
+    (void)e;
+    net_wifi_forget(s_wfu_sel);
+    wifi_pw_close();
+    if (s_wfu_st) lv_label_set_text_fmt(s_wfu_st, "%s esquecida", s_wfu_sel);
+    s_wfu_age = UINT32_MAX;   // refaz a lista (deixa de dizer "guardada")
+}
+
+static void wifi_eye_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_wfu_ta) lv_textarea_set_password_mode(s_wfu_ta, !lv_textarea_get_password_mode(s_wfu_ta));
+}
+
+// palavra-passe da rede escolhida: caixa (escondida, 👁 mostra), teclado, Redes e (se guardada) Esquecer
+static void wifi_pw_open(const char *ssid, bool saved)
+{
+    strlcpy(s_wfu_sel, ssid, sizeof(s_wfu_sel));
+    s_wfu_pw = box(s_wfu, C_BG, 0);
+    lv_obj_set_size(s_wfu_pw, W, H - 56);
+    lv_obj_set_pos(s_wfu_pw, 0, 56);
+    lv_obj_add_flag(s_wfu_pw, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_wfu_pw, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *t = label(s_wfu_pw, ssid, &deck_font_20, C_TEXT);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(t, saved ? 210 : 330);
+    lv_obj_set_pos(t, 20, 12);
+    lv_obj_t *bk = wifi_button(s_wfu_pw, "Redes", 0x1F2833, wifi_pw_back_cb, NULL);
+    lv_obj_align(bk, LV_ALIGN_TOP_RIGHT, -16, 2);
+    if (saved) {
+        lv_obj_t *fg = wifi_button(s_wfu_pw, "Esquecer", 0x5A1E28, wifi_forget_cb, NULL);
+        lv_obj_align_to(fg, bk, LV_ALIGN_OUT_LEFT_MID, -8, 0);
+    }
+    lv_obj_t *wrap = box(s_wfu_pw, C_CARD, 14);
+    lv_obj_set_size(wrap, W - 32, 60);
+    lv_obj_set_pos(wrap, 16, 58);
+    lv_obj_remove_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
+    s_wfu_ta = lv_textarea_create(wrap);
+    lv_obj_set_size(s_wfu_ta, W - 32 - 70, 60);
+    lv_obj_set_style_bg_opa(s_wfu_ta, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_wfu_ta, 0, 0);
+    lv_obj_set_style_pad_all(s_wfu_ta, 14, 0);
+    lv_obj_set_style_text_font(s_wfu_ta, &deck_font_20, 0);
+    lv_obj_set_style_text_color(s_wfu_ta, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_text_color(s_wfu_ta, lv_color_hex(C_SUB), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(s_wfu_ta, lv_color_hex(C_ACCENT), LV_PART_CURSOR);
+    lv_textarea_set_one_line(s_wfu_ta, true);
+    lv_textarea_set_max_length(s_wfu_ta, 63);
+    lv_textarea_set_password_mode(s_wfu_ta, true);
+    lv_textarea_set_placeholder_text(s_wfu_ta, "Palavra-passe");
+    lv_obj_add_state(s_wfu_ta, LV_STATE_FOCUSED);
+    lv_obj_t *eye = box(wrap, 0x2A3442, 12);   // mostrar/esconder
+    lv_obj_set_size(eye, 56, 44);
+    lv_obj_align(eye, LV_ALIGN_RIGHT_MID, -8, 0);
+    lv_obj_add_flag(eye, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(eye, wifi_eye_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *el = label(eye, LV_SYMBOL_EYE_OPEN, &deck_font_20, C_TEXT);
+    lv_obj_center(el);
+    lv_obj_t *kb = kb_make(s_wfu_pw, s_wfu_ta, wifi_pw_ok);
+    lv_obj_set_size(kb, W - 24, H - 56 - 132 - 8);
+    lv_obj_align(kb, LV_ALIGN_TOP_LEFT, 12, 132);   // o teclado do LVGL vem alinhado ao fundo
+}
+
+static void wifi_row_cb(lv_event_t *e)
+{
+    intptr_t i = (intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= 24) return;
+    net_ap_t *a = &s_wfu_aps[i];
+    if (!a->lock) wifi_connect_to(a->ssid, "");   // aberta: liga já
+    else wifi_pw_open(a->ssid, a->saved);
+}
+
+static void wifi_list_fill(void)
+{
+    if (!s_wfu_list) return;
+    lv_obj_clean(s_wfu_list);
+    int n = net_scan_get(s_wfu_aps, 24, &s_wfu_age);
+    if (n == 0) {
+        lv_obj_t *l = label(s_wfu_list, s_wfu_age == UINT32_MAX ? "A procurar redes..." : "Nenhuma rede ao alcance",
+                            &deck_font_20, C_SUB);
+        lv_obj_set_style_pad_top(l, 30, 0);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        net_ap_t *a = &s_wfu_aps[i];
+        lv_obj_t *r = box(s_wfu_list, a->saved ? 0x172638 : C_CARD, 16);
+        lv_obj_set_size(r, lv_pct(100), 64);
+        lv_obj_remove_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(r, lv_color_hex(0x223040), LV_STATE_PRESSED);
+        lv_obj_add_event_cb(r, wifi_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *nm = label(r, a->ssid, &deck_font_20, C_TEXT);
+        lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(nm, 320);
+        lv_obj_set_pos(nm, 16, 8);
+        char sub[48];
+        snprintf(sub, sizeof(sub), "%s%s · %d dBm", a->lock ? "protegida" : "aberta", a->saved ? " · guardada" : "",
+                 a->rssi);
+        lv_obj_t *sb = label(r, sub, &deck_font_16, a->saved ? 0x58A6FF : C_SUB);
+        lv_obj_set_pos(sb, 16, 36);
+        int bars = a->rssi >= -55 ? 4 : a->rssi >= -65 ? 3 : a->rssi >= -75 ? 2 : 1;   // sinal em 4 barras
+        for (int k = 0; k < 4; k++) {
+            lv_obj_t *bb = box(r, k < bars ? (bars >= 3 ? C_OK : bars == 2 ? C_WARN : C_ERR) : 0x2A3442, 2);
+            lv_obj_set_size(bb, 7, 8 + k * 7);
+            lv_obj_align(bb, LV_ALIGN_BOTTOM_RIGHT, -16 - (3 - k) * 11, -16);
+        }
+    }
+}
+
+static void wifi_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_wfu) return;
+    uint32_t age;
+    net_ap_t tmp;
+    net_scan_get(&tmp, 1, &age);
+    if (age < s_wfu_age || s_wfu_age == UINT32_MAX) {   // procura nova (ou a lista mudou): refaz
+        if (!s_wfu_pw) wifi_list_fill();
+    } else {
+        s_wfu_age = age;
+    }
+    net_info_t in;
+    net_get_info(&in);
+    char st[96];
+    uint32_t col = C_SUB;
+    if (s_wfu_wait) {
+        float secs = (esp_timer_get_time() - s_wfu_wait) / 1e6f;
+        if (in.state >= NET_DISCOVERING && !strcmp(in.ssid, s_wfu_sel) && in.ip[0]) {
+            snprintf(st, sizeof(st), "Ligado a %s (%s)", in.ssid, in.ip);
+            col = C_OK;
+            s_wfu_wait = 0;
+        } else if (secs > 25) {
+            snprintf(st, sizeof(st), "Não ligou a %s. Palavra-passe errada?", s_wfu_sel);
+            col = C_ERR;
+            s_wfu_wait = 0;
+        } else {
+            snprintf(st, sizeof(st), "A ligar a %s...", s_wfu_sel);
+            col = C_WARN;
+        }
+    } else if (in.state >= NET_DISCOVERING && in.ip[0]) {
+        snprintf(st, sizeof(st), "Ligado a %s · %s", in.ssid, in.state == NET_ONLINE ? "uConsole ligado" : in.ip);
+        col = C_OK;
+    } else {
+        snprintf(st, sizeof(st), "%s", net_state_text(in.state));
+    }
+    if (strcmp(lv_label_get_text(s_wfu_st), st)) {
+        lv_label_set_text(s_wfu_st, st);
+        lv_obj_set_style_text_color(s_wfu_st, lv_color_hex(col), 0);
+    }
+}
+
+static void wifi_show(void)
+{
+    if (s_wfu) return;
+    // o cursor da caixa de texto faz scroll até se ver, e esse scroll subia até à camada de topo (deslocava tudo)
+    lv_obj_remove_flag(lv_layer_top(), LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_scroll_to(lv_layer_top(), 0, 0, LV_ANIM_OFF);
+    s_wfu = box(lv_layer_top(), C_BG, 0);
+    lv_obj_set_size(s_wfu, W, H);
+    lv_obj_add_flag(s_wfu, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_wfu, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_remove_flag(s_wfu, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *t = label(s_wfu, "Redes Wi-Fi", &deck_font_28, C_TEXT);
+    lv_obj_set_pos(t, 20, 12);
+    lv_obj_t *x = wifi_button(s_wfu, "Fechar", 0x1F2833, wifi_close_cb, NULL);
+    lv_obj_align(x, LV_ALIGN_TOP_RIGHT, -16, 4);
+    s_wfu_st = label(s_wfu, "", &deck_font_16, C_SUB);
+    lv_label_set_long_mode(s_wfu_st, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_wfu_st, W - 40);
+    lv_obj_set_pos(s_wfu_st, 20, 62);
+    s_wfu_list = lv_obj_create(s_wfu);
+    lv_obj_remove_style_all(s_wfu_list);
+    lv_obj_set_size(s_wfu_list, W - 32, H - 92 - 72);
+    lv_obj_set_pos(s_wfu_list, 16, 92);
+    lv_obj_set_flex_flow(s_wfu_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(s_wfu_list, 8, 0);
+    lv_obj_add_flag(s_wfu_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *sc = wifi_button(s_wfu, LV_SYMBOL_REFRESH "  Procurar", 0x1F2833, wifi_scan_cb, NULL);
+    lv_obj_align(sc, LV_ALIGN_BOTTOM_MID, 0, -14);
+    s_wfu_age = UINT32_MAX;
+    s_wfu_wait = 0;
+    wifi_list_fill();
+    net_scan_request();
+    s_wfu_tm = lv_timer_create(wifi_tick, 700, NULL);
+    wifi_tick(NULL);
+}
+
+static void boot_tap_cb(lv_event_t *e)
+{
+    (void)e;
+    wifi_show();   // ecrã offline: um toque abre as redes Wi-Fi
+}
+
 // ------------------------------------------------------------------------------------ "Sobre"
 // Aurora boreal ou hiperespaço (anim.c, alternam a cada toque no nome) com os créditos numa faixa escura em
 // baixo, como no DashDeck: aparecem depois do nome (aurora) ou do salto, e somem ao fim de 7 s. Um toque fecha (se a cena não o usar); fecha sozinha ao fim de ABOUT_SECS.
@@ -2852,6 +3203,9 @@ void ui_send_hello(link_via_t via)
     cJSON_AddStringToObject(o, "t", "hello");
     cJSON_AddStringToObject(o, "dev", "deck3");
     cJSON_AddStringToObject(o, "fw", DECK3_FW_VERSION);
+    cJSON_AddBoolToObject(o, "relay", net_via_relay());   // ligado pela Internet (relay MQTT), não em casa
+    cJSON_AddStringToObject(o, "rlhost", relay_host());  // broker guardado ("" = o dashd envia as credenciais)
+    cJSON_AddBoolToObject(o, "rlen", relay_enabled());    // interruptor do relay (o dashd mantém-no igual)
     cJSON_AddStringToObject(o, "id", net_device_id());
     cJSON_AddNumberToObject(o, "w", W);
     cJSON_AddNumberToObject(o, "h", H);
@@ -2950,6 +3304,65 @@ static void handle_jpg(const cJSON *msg)
     jpg_ack(ok, (int)((esp_timer_get_time() - t0) / 1000));
 }
 
+// ---- marcas de memória por fase (arranque) e reservas falhadas
+#define MEM_MARKS 40
+typedef struct { char name[24]; uint32_t freeb, minb, big; uint32_t ms; } mem_mark_t;
+static mem_mark_t s_marks[MEM_MARKS];
+static int s_nmarks;
+static portMUX_TYPE s_mark_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t s_fail_n, s_fail_size, s_fail_caps;
+static const char *volatile s_fail_fn;
+
+void mem_mark(const char *phase)
+{
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    uint32_t f = heap_caps_get_free_size(caps), m = heap_caps_get_minimum_free_size(caps);
+    uint32_t b = heap_caps_get_largest_free_block(caps), ms = (uint32_t)(esp_timer_get_time() / 1000);
+    taskENTER_CRITICAL(&s_mark_mux);
+    bool seen = false;
+    for (int i = 0; i < s_nmarks; i++) seen |= !strcmp(s_marks[i].name, phase);
+    if (!seen && s_nmarks < MEM_MARKS) {
+        mem_mark_t *k = &s_marks[s_nmarks++];
+        strlcpy(k->name, phase, sizeof(k->name));
+        k->freeb = f, k->minb = m, k->big = b, k->ms = ms;
+    }
+    taskEXIT_CRITICAL(&s_mark_mux);
+}
+
+// Vigia: quando o mínimo da RAM interna desce (mais de 1 KB desde a última descida registada), guarda o contexto
+// (mensagem do dashd, LVGL, quadro). Para apanhar o momento do mínimo depois do arranque.
+static uint32_t s_watch_min = UINT32_MAX;
+static void mem_watch(const char *ctx)
+{
+    uint32_t m = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (m + 1024 >= s_watch_min) return;
+    s_watch_min = m;
+    char nm[24];
+    snprintf(nm, sizeof(nm), "%s@%lu", ctx, (unsigned long)(esp_timer_get_time() / 1000000));
+    uint32_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    taskENTER_CRITICAL(&s_mark_mux);
+    if (s_nmarks < MEM_MARKS) {
+        mem_mark_t *k = &s_marks[s_nmarks++];
+        strlcpy(k->name, nm, sizeof(k->name));
+        k->freeb = f, k->minb = m, k->big = 0, k->ms = (uint32_t)(esp_timer_get_time() / 1000);
+    }
+    taskEXIT_CRITICAL(&s_mark_mux);
+}
+
+static void mem_fail_cb(size_t size, uint32_t caps, const char *fn)
+{
+    s_fail_n++;
+    s_fail_size = size;
+    s_fail_caps = caps;
+    s_fail_fn = fn;
+}
+
+void mem_diag_init(void)
+{
+    heap_caps_register_failed_alloc_callback(mem_fail_cb);
+    mem_mark("arranque");
+}
+
 // {"t":"mem"}: memória (interna, DMA, PSRAM: livre, maior bloco, mínimo de sempre) e, por tarefa, a folga mínima
 // da stack e se está na PSRAM. Para medir antes de cortar stacks.
 static void mem_report(void)
@@ -2978,11 +3391,34 @@ static void mem_report(void)
         }
         heap_caps_free(ts);
     }
+    cJSON *mk = cJSON_AddArrayToObject(o, "marks");   // [fase, ms, livre, mínimo até aí, maior bloco]
+    for (int i = 0; i < s_nmarks; i++) {
+        cJSON *e = cJSON_CreateArray();
+        cJSON_AddItemToArray(e, cJSON_CreateString(s_marks[i].name));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(s_marks[i].ms));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(s_marks[i].freeb));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(s_marks[i].minb));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(s_marks[i].big));
+        cJSON_AddItemToArray(mk, e);
+    }
+    cJSON *fl = cJSON_AddObjectToObject(o, "fail");   // reservas que falharam desde o arranque
+    cJSON_AddNumberToObject(fl, "n", s_fail_n);
+    cJSON_AddNumberToObject(fl, "size", s_fail_size);
+    cJSON_AddNumberToObject(fl, "caps", s_fail_caps);
+    cJSON_AddStringToObject(fl, "fn", s_fail_fn ? s_fail_fn : "");
     link_send(o);
     cJSON_Delete(o);
 }
 
+static void ui_handle_msg(const cJSON *msg, link_via_t via);
 void ui_handle(const cJSON *msg, link_via_t via)
+{
+    ui_handle_msg(msg, via);
+    const char *t = jstr(msg, "t");
+    mem_watch(t ? t : "?");
+}
+
+static void ui_handle_msg(const cJSON *msg, link_via_t via)
 {
     const char *t = jstr(msg, "t");
     if (!t) return;
@@ -3024,6 +3460,9 @@ void ui_handle(const cJSON *msg, link_via_t via)
         ESP_LOGW(TAG, "lock do LVGL ocupado; '%s' descartada", t);
         return;
     }
+    if (!strcmp(t, "screen") || !strcmp(t, "toast") || !strcmp(t, "notify") || !strcmp(t, "about") ||
+        !strcmp(t, "confirm") || (s_busy_upd && !strcmp(t, "update")))
+        busy_end();   // chegou a resposta: some o "a pensar"
     if (!strcmp(t, "emoji")) handle_emoji(msg);
     else if (!strcmp(t, "screen")) show_screen(msg);
     else if (!strcmp(t, "update")) update_screen(msg);
@@ -3094,6 +3533,19 @@ void ui_handle(const cJSON *msg, link_via_t via)
             ANIM(varanda_unload());
             if (s_var_want) var_show();
         }
+    }
+    else if (!strcmp(t, "busytest")) busy_start("teste", NULL);   // "a pensar" como depois de um toque (testes)
+    else if (!strcmp(t, "wifiui")) {   // ecrã "Redes Wi-Fi" do cubo; "pw": abre a palavra-passe dessa rede (testes)
+        wifi_show();
+        if (jstr(msg, "pw") && !s_wfu_pw) wifi_pw_open(jstr(msg, "pw"), cJSON_IsTrue(cJSON_GetObjectItem(msg, "saved")));
+        if (cJSON_IsFalse(cJSON_GetObjectItem(msg, "show"))) wifi_close_cb(NULL);
+        char b[160];   // estado (diagnóstico): aberto, posição e scroll da camada de topo
+        lv_area_t a = {0};
+        if (s_wfu) lv_obj_get_coords(s_wfu, &a);
+        snprintf(b, sizeof(b), "{\"t\":\"wifiui\",\"open\":%s,\"x\":%d,\"y\":%d,\"w\":%d,\"sy\":%d,\"hidden\":%d}",
+                 s_wfu ? "true" : "false", (int)a.x1, (int)a.y1, (int)lv_area_get_width(&a),
+                 (int)lv_obj_get_scroll_y(lv_layer_top()), s_wfu ? lv_obj_has_flag(s_wfu, LV_OBJ_FLAG_HIDDEN) : -1);
+        link_send_text(b);
     }
     else if (!strcmp(t, "about")) {   // {"t":"about","lines":[...],"show":true}
         const cJSON *l = cJSON_GetObjectItem(msg, "lines");

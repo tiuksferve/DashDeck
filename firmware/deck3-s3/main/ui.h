@@ -9,6 +9,10 @@
 void ui_init(lv_display_t *disp);
 void ui_handle(const cJSON *msg, link_via_t via);   // chamada pela tarefa do link (toma o lock)
 void ui_send_hello(link_via_t via);
+// Marca de memória (diagnóstico do arranque): guarda a RAM interna livre, o mínimo até agora e o maior bloco nesta
+// fase (só a 1.ª vez de cada nome). Sai no {"t":"mem"} em "marks". Segura a partir de qualquer tarefa.
+void mem_mark(const char *phase);
+void mem_diag_init(void);   // regista o aviso de reservas falhadas (o mais cedo possível)
 
 // Seguras a partir de qualquer tarefa (tomam o lock do LVGL)
 void ui_toast(const char *text, const char *level);   // level: ok, warn, err, info

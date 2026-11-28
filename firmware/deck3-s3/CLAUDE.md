@@ -119,6 +119,25 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   folga medida com `{"t":"mem"}` (threads de desenho do LVGL 4 KB, WebSocket 4 KB, `keys` 2 KB): antes de cortar uma
   stack, medir a folga nas telas pesadas (câmara, teclado, mapas, relógio, "Sobre", varanda). Resultado: interna livre
   ~19 KB → ~86 KB, maior bloco ~8 KB → ~62 KB, mesmos fps.
+  O cJSON reserva na PSRAM (`cJSON_InitHooks` no `app_main`): cada tela são centenas de nós < 512 B, que iam para a
+  RAM interna (a tela inicial levava o mínimo a ~8 KB; agora o mínimo de sempre é ~23 KB, no arranque do Wi-Fi).
+  Diagnóstico: `mem_mark()` (fases do arranque) e o vigia `mem_watch()` (regista cada descida do mínimo com o
+  contexto) saem no `{"t":"mem"}` em `marks`; reservas falhadas em `fail`.
+- **Wi-Fi no cubo (0.14.0):** ecrã "Redes Wi-Fi" (`wifi_show`, toque no ecrã offline ou `{"t":"wifiui"}`): lista
+  da última procura (`net_scan_get`, qualquer procura a atualiza), palavra-passe com o teclado reutilizável
+  (`kb_make`), `net_wifi_add` (a rede escolhida tem prioridade na próxima ligação). Atenção a nomes: `s_wifi` é o
+  ícone do cabeçalho; em C duas declarações `static` iguais juntam-se em silêncio (o ecrã usa `s_wfu*`). A camada de
+  topo do LVGL não pode ter scroll (o cursor de uma caixa de texto deslocava tudo).
+- **Relay (0.14.0, `relay.c`, host `relay.py`):** fora de casa, MQTT com TLS (cert bundle; mbedTLS na PSRAM) e cifra
+  de ponta a ponta (ver protocolo). Integra-se como o transporte Wi-Fi (`net_ws_send`/`net_ws_connected`); ordem:
+  casa → relay. Credenciais em `~/.config/dashd/mqtt.toml` (fora do repositório), enviadas ao cubo pela rede de casa
+  e guardadas na NVS ("relay"). Testes em casa: `{"t":"relay","force":true}` (e `false` para voltar). OTA pelo relay
+  funciona se o cubo estiver em casa (o dashd dá o IP da rede local). Se o cubo ficar preso numa sessão antiga: um
+  cliente MQTT com o id `deck3-<id>` derruba-a no broker. Em casa o MQTT não é usado: no relay, o `net_task` procura
+  o dashd local de minuto a minuto e passa para o WebSocket (uma tentativa falhada não pode deixar `BIT_WS_DOWN`
+  ligado, senão derruba o relay). Interruptor `relay_enabled()` (NVS "rl_en"), igual ao do dashd.
+- **"A pensar" (0.14.1):** `busy_start` no `send_tap` (spinner na camada de topo depois de 0,25 s; toques em boxes
+  esperam por `screen`/`toast`, botões também por `update`; 2.º toque igual ignorado). `{"t":"busytest"}` para ver.
 - **Emojis no texto:** como no C6 (imgfont no fallback das `deck_font_*`, imagens de 18 px na PSRAM). O registo de que
   emojis cada ecrã tem é por sessão no dashd (`Session.emoji`): os códigos privados do C6 não valem no cubo.
 - **Teclado (`input`):** `lv_keyboard` com mapas PT próprios; o `lv_keyboard_def_event_cb` é trocado por `input_kb`

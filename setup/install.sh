@@ -34,6 +34,8 @@ echo "== dependências Python do sistema (/usr/bin/python3)"
 missing=()
 /usr/bin/python3 -c "import serial" 2>/dev/null || missing+=(python3-serial)
 /usr/bin/python3 -c "import PIL" 2>/dev/null || missing+=(python3-pil)
+/usr/bin/python3 -c "import paho.mqtt" 2>/dev/null || missing+=(python3-paho-mqtt)          # relay do DashDeck³ fora de casa
+/usr/bin/python3 -c "import cryptography" 2>/dev/null || missing+=(python3-cryptography)   # cifra do relay
 /usr/bin/python3 -c "import gi; gi.require_version('Gtk', '3.0')" 2>/dev/null || missing+=(python3-gi gir1.2-gtk-3.0)
 if [ ${#missing[@]} -gt 0 ]; then
     sudo apt-get install -y "${missing[@]}"

@@ -3855,6 +3855,8 @@ class CameraProvider(Provider):
                 continue
             if data and self._send(data) and pg == self.P_VISOR:
                 n += 1
+            if self._relay() and pg == self.P_VISOR:
+                time.sleep(0.4)   # pelo relay, no máximo ~2 quadros por segundo
             dt = time.monotonic() - t0
             if dt >= 3:
                 self.fps, n, t0 = n / dt, 0, time.monotonic()
@@ -3872,7 +3874,10 @@ class CameraProvider(Provider):
         if deco:
             deco(ImageDraw.Draw(img), img.width, img.height)
         jmax = 60000 if getattr(self._sess, "kind", "") == "deck3" else self.JPG_MAX
-        for q in (self.quality, 50, 35):
+        quals = (self.quality, 50, 35)
+        if self._relay():   # pela Internet (relay): quadros leves (a quota do broker é pouca)
+            jmax, quals = 14000, (40, 30, 20)
+        for q in quals:
             buf = io.BytesIO()
             img.save(buf, "JPEG", quality=q)
             if buf.tell() <= jmax:
@@ -3926,6 +3931,11 @@ class CameraProvider(Provider):
             return False
         self.dec_ms = int(ack.get("ms", 0))
         return bool(ack.get("ok"))
+
+    def _relay(self) -> bool:
+        """O ecrã que mostra a câmara está ligado pelo relay (fora de casa)."""
+        dev = getattr(self._sess, "dev", None)
+        return bool(getattr(dev, "hello", {}).get("relay")) if dev else False
 
     def _toast(self, text: str, level: str) -> None:
         """Aviso a partir de uma thread: vai pela fila do motor, para o ecrã que mostra a câmara."""

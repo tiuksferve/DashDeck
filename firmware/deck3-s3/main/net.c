@@ -1,5 +1,6 @@
 #include "net.h"
-#include "esp_attr.h"   // EXT_RAM_BSS_ATTR: tabelas grandes na PSRAM (a RAM interna é pouca)
+#include "esp_attr.h"
+#include "esp_timer.h"   // EXT_RAM_BSS_ATTR: tabelas grandes na PSRAM (a RAM interna é pouca)
 
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +19,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mdns.h"
+#include "relay.h"
+#include "ui.h"   // mem_mark
 #include "nvs.h"
 #include "deck.h"
 
@@ -31,6 +34,7 @@ static const char *TAG = "net";
 #define BIT_WS_UP    BIT2
 #define BIT_WS_DOWN  BIT3
 #define BIT_CFG      BIT4   // redes ou host mudaram: recomeçar
+#define BIT_SCAN     BIT5   // procura pedida pelo ecrã de Wi-Fi do cubo
 
 typedef struct {
     char ssid[33];
@@ -106,6 +110,7 @@ static void set_state(net_state_t st)
     s_info.state = st;
     s_info.nets = s_nnets;
     xSemaphoreGive(s_lock);
+    mem_mark(net_state_text(st));   // a 1.ª vez de cada estado (diagnóstico da memória no arranque)
 }
 
 void net_get_info(net_info_t *out)
@@ -155,6 +160,67 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+// ---- última procura (para o ecrã de Wi-Fi do cubo): sem repetidos, da melhor para a pior
+#define SCAN_MAX 24
+static char s_prefer[33];   // rede escolhida no ecrã do cubo: tem prioridade na próxima escolha
+EXT_RAM_BSS_ATTR static net_ap_t s_scan[SCAN_MAX];
+static int s_nscan;
+static int64_t s_scan_t;
+
+static void scan_store(const wifi_ap_record_t *aps, int n)
+{
+    net_ap_t tmp[SCAN_MAX];
+    int m = 0;
+    for (int i = 0; i < n && m < SCAN_MAX; i++) {
+        const char *ssid = (const char *)aps[i].ssid;
+        if (!ssid[0]) continue;
+        bool dup = false;
+        for (int j = 0; j < m; j++) dup |= strcmp(tmp[j].ssid, ssid) == 0;
+        if (dup) continue;
+        net_ap_t *a = &tmp[m++];
+        strlcpy(a->ssid, ssid, sizeof(a->ssid));
+        a->rssi = aps[i].rssi;
+        a->lock = aps[i].authmode != WIFI_AUTH_OPEN;
+        a->saved = false;
+        for (int k = 0; k < s_nnets; k++) a->saved |= strcmp(ssid, s_nets[k].ssid) == 0;
+    }
+    for (int i = 1; i < m; i++)   // ordenar pelo sinal (o driver já as dá quase ordenadas)
+        for (int j = i; j > 0 && tmp[j].rssi > tmp[j - 1].rssi; j--) {
+            net_ap_t x = tmp[j];
+            tmp[j] = tmp[j - 1];
+            tmp[j - 1] = x;
+        }
+    xSemaphoreTake(lock_get(), portMAX_DELAY);
+    memcpy(s_scan, tmp, sizeof(net_ap_t) * m);
+    s_nscan = m;
+    s_scan_t = esp_timer_get_time();
+    xSemaphoreGive(s_lock);
+}
+
+int net_scan_get(net_ap_t *out, int max, uint32_t *age_ms)
+{
+    xSemaphoreTake(lock_get(), portMAX_DELAY);
+    int n = s_nscan < max ? s_nscan : max;
+    memcpy(out, s_scan, sizeof(net_ap_t) * n);
+    for (int i = 0; i < n; i++) {   // "guardada" pode ter mudado depois da procura
+        out[i].saved = false;
+        for (int k = 0; k < s_nnets; k++) out[i].saved |= strcmp(out[i].ssid, s_nets[k].ssid) == 0;
+    }
+    if (age_ms) *age_ms = s_scan_t ? (uint32_t)((esp_timer_get_time() - s_scan_t) / 1000) : UINT32_MAX;
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
+// procura simples (sem escolher rede): enche a lista da última procura
+static void scan_fill(void)
+{
+    uint16_t n = SCAN_MAX;
+    wifi_ap_record_t *aps = heap_caps_calloc(n, sizeof(wifi_ap_record_t), MALLOC_CAP_SPIRAM);
+    if (!aps) return;
+    if (esp_wifi_scan_start(NULL, true) == ESP_OK && esp_wifi_scan_get_ap_records(&n, aps) == ESP_OK) scan_store(aps, n);
+    heap_caps_free(aps);
+}
+
 // A rede guardada com melhor sinal entre as que estão ao alcance; -1 se nenhuma.
 static int scan_pick(void)
 {
@@ -164,15 +230,19 @@ static int scan_pick(void)
     wifi_ap_record_t *aps = heap_caps_calloc(n, sizeof(wifi_ap_record_t), MALLOC_CAP_SPIRAM);
     if (!aps) return -1;
     esp_wifi_scan_get_ap_records(&n, aps);
+    scan_store(aps, n);
     int best = -1, best_rssi = -1000;
     for (int i = 0; i < n; i++) {
         for (int k = 0; k < s_nnets; k++) {
-            if (strcmp((const char *)aps[i].ssid, s_nets[k].ssid) == 0 && aps[i].rssi > best_rssi) {
+            if (strcmp((const char *)aps[i].ssid, s_nets[k].ssid) != 0) continue;
+            int r = aps[i].rssi + (s_prefer[0] && !strcmp(s_prefer, s_nets[k].ssid) ? 100 : 0);   // a acabada de pôr
+            if (r > best_rssi) {
                 best = k;
-                best_rssi = aps[i].rssi;
+                best_rssi = r;
             }
         }
     }
+    s_prefer[0] = '\0';
     heap_caps_free(aps);
     if (best >= 0) ESP_LOGI(TAG, "rede escolhida: %s (%d dBm)", s_nets[best].ssid, best_rssi);
     return best;
@@ -242,11 +312,22 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 bool net_ws_connected(void)
 {
-    return s_ws_up;
+    return s_ws_up || relay_up();
+}
+
+bool net_via_relay(void)
+{
+    return !s_ws_up && relay_up();
+}
+
+void net_relay_down(void)
+{
+    xEventGroupSetBits(s_ev, BIT_WS_DOWN);   // o net_task volta a procurar (casa e depois o relay)
 }
 
 int net_ws_send(const char *data, size_t len)
 {
+    if (!s_ws_up && relay_up()) return relay_send(data, len);
     if (!s_ws || !s_ws_up) return -1;
     int r = esp_websocket_client_send_text(s_ws, data, len, pdMS_TO_TICKS(2000));
     return r < 0 ? -1 : 0;
@@ -355,13 +436,14 @@ static void net_task(void *arg)
         xEventGroupClearBits(s_ev, BIT_CFG);
         if (s_nnets == 0) {
             set_state(NET_NO_CREDS);
-            xEventGroupWaitBits(s_ev, BIT_CFG, pdTRUE, pdFALSE, portMAX_DELAY);
+            EventBits_t b = xEventGroupWaitBits(s_ev, BIT_CFG | BIT_SCAN, pdTRUE, pdFALSE, portMAX_DELAY);
+            if (b & BIT_SCAN) scan_fill();   // ecrã de Wi-Fi do cubo: ainda sem redes guardadas
             continue;
         }
         if (!(xEventGroupGetBits(s_ev) & BIT_GOT_IP)) {
             int k = scan_pick();
-            if (k < 0 || !wifi_connect(k)) {
-                xEventGroupWaitBits(s_ev, BIT_CFG, pdTRUE, pdFALSE, pdMS_TO_TICKS(8000));
+            if (k < 0 || !wifi_connect(k)) {   // um pedido de procura do ecrã de Wi-Fi recomeça já
+                xEventGroupWaitBits(s_ev, BIT_CFG | BIT_SCAN, pdTRUE, pdFALSE, pdMS_TO_TICKS(8000));
                 continue;
             }
             if (!sntp_started) {   // hora certa mesmo sem o deckd
@@ -372,10 +454,21 @@ static void net_task(void *arg)
         }
         set_state(NET_DISCOVERING);
         char cands[6][64];
-        int n = discover(cands, 6);
         bool up = false;
-        for (int i = 0; i < n && !up; i++) {
-            up = ws_try(cands[i]);
+        if (!relay_forced()) {   // em casa primeiro (mDNS, último endereço, gateway)
+            int n = discover(cands, 6);
+            for (int i = 0; i < n && !up; i++) {
+                up = ws_try(cands[i]);
+            }
+        }
+        if (!up && relay_usable()) {   // fora de casa: pelo relay (broker MQTT com TLS), se estiver ligado
+            mdns_off();
+            xSemaphoreTake(lock_get(), portMAX_DELAY);
+            strlcpy(s_info.host, "relay", sizeof(s_info.host));
+            xSemaphoreGive(s_lock);
+            set_state(NET_HOST_CONNECTING);
+            xEventGroupClearBits(s_ev, BIT_WS_DOWN);
+            up = relay_connect(s_dev_id, s_token, 15000);
         }
         if (!up) {
             set_state(NET_DISCOVERING);
@@ -389,13 +482,38 @@ static void net_task(void *arg)
         esp_ota_mark_app_valid_cancel_rollback();
         link_transport_up(LINK_WIFI);
         // espera até cair o WebSocket, o Wi-Fi ou a configuração mudar
+        int64_t heard = esp_timer_get_time(), probed = heard;
         while (true) {
             EventBits_t b = xEventGroupWaitBits(s_ev, BIT_WS_DOWN | BIT_WIFI_ERR | BIT_CFG, pdFALSE, pdFALSE,
                                                 pdMS_TO_TICKS(1000));
             if (b & (BIT_WS_DOWN | BIT_WIFI_ERR | BIT_CFG)) break;
+            // pelo relay o broker mantém a ligação mesmo que o dashd tenha reiniciado (e perdido a sessão): sem
+            // ouvir o dashd 30 s (ele pinga a cada 2 s), recomeça a sessão
+            if (link_host_alive()) heard = esp_timer_get_time();
+            else if (net_via_relay() && esp_timer_get_time() - heard > 30000000) {
+                ESP_LOGW(TAG, "relay: o dashd calou-se, nova sessão");
+                break;
+            }
+            // pelo relay, de minuto a minuto procura o dashd na rede local: em casa, o MQTT não deve ser usado
+            if (net_via_relay() && !relay_forced() && esp_timer_get_time() - probed > 60000000) {
+                probed = esp_timer_get_time();
+                char lan[6][64];
+                int n = discover(lan, 6);
+                bool home = false;
+                for (int i = 0; i < n && !home; i++) home = ws_try(lan[i]);
+                mdns_off();
+                if (home) {
+                    ESP_LOGI(TAG, "dashd encontrado em casa: deixa o relay");
+                    relay_stop();   // o WebSocket já ligou (net_ws_send passa a usá-lo)
+                } else if (relay_up()) {
+                    xEventGroupClearBits(s_ev, BIT_WS_DOWN);   // a tentativa falhada não derruba o relay
+                }
+                set_state(NET_ONLINE);
+            }
         }
         ESP_LOGW(TAG, "ligação ao deckd perdida");
         ws_stop();
+        relay_stop();
         xEventGroupClearBits(s_ev, BIT_WIFI_ERR);
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -427,13 +545,20 @@ static void reply_cfg(link_via_t via, bool ok, const char *err)
 // Só com o Wi-Fi já ligado (sem ligação é a tarefa net que anda a procurar).
 static void scan_task(void *arg)
 {
-    link_via_t via = (link_via_t)(intptr_t)arg;
+    intptr_t via_i = (intptr_t)arg;   // -1: pedido do ecrã do cubo (só enche a lista, sem resposta)
+    link_via_t via = (link_via_t)via_i;
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "t", "wifi_scan");
     uint16_t n = 24;
     wifi_ap_record_t *aps = heap_caps_calloc(n, sizeof(wifi_ap_record_t), MALLOC_CAP_SPIRAM);
     esp_err_t e = aps ? esp_wifi_scan_start(NULL, true) : ESP_ERR_NO_MEM;
     if (e == ESP_OK) e = esp_wifi_scan_get_ap_records(&n, aps);
+    if (e == ESP_OK) scan_store(aps, n);
+    if (via_i < 0) {
+        heap_caps_free(aps);
+        cJSON_Delete(o);
+        vTaskDelete(NULL);
+    }
     if (e != ESP_OK) {
         cJSON_AddStringToObject(o, "err", esp_err_to_name(e));
     } else {
@@ -459,6 +584,57 @@ static void scan_task(void *arg)
     link_send_via(o, via);
     cJSON_Delete(o);
     vTaskDelete(NULL);
+}
+
+void net_scan_request(void)
+{
+    if (s_info.state >= NET_DISCOVERING) xTaskCreate(scan_task, "wscan", 4096, (void *)(intptr_t)-1, 3, NULL);
+    else xEventGroupSetBits(s_ev, BIT_SCAN);   // a tarefa net procura quando estiver livre
+}
+
+// guarda (acrescenta ou atualiza) uma rede; false se inválida
+static bool nets_put(const char *ssid, const char *pass)
+{
+    if (!ssid || !*ssid || strlen(ssid) >= 33 || (pass && strlen(pass) >= 65)) return false;
+    int k = -1;
+    for (int i = 0; i < s_nnets; i++) {
+        if (strcmp(s_nets[i].ssid, ssid) == 0) k = i;
+    }
+    if (k < 0) {
+        if (s_nnets == MAX_NETS) {   // cheio: sai a mais antiga
+            memmove(&s_nets[0], &s_nets[1], (MAX_NETS - 1) * sizeof(cred_t));
+            s_nnets--;
+        }
+        k = s_nnets++;
+    }
+    strlcpy(s_nets[k].ssid, ssid, sizeof(s_nets[k].ssid));
+    strlcpy(s_nets[k].pass, pass ? pass : "", sizeof(s_nets[k].pass));
+    nvs_save_nets();
+    return true;
+}
+
+bool net_wifi_add(const char *ssid, const char *pass)
+{
+    if (!nets_put(ssid, pass)) return false;
+    strlcpy(s_prefer, ssid, sizeof(s_prefer));
+    if (s_info.state != NET_ONLINE) {   // sem o deckd: liga já a esta (ou à melhor guardada)
+        esp_wifi_disconnect();
+        xEventGroupClearBits(s_ev, BIT_GOT_IP);
+        xEventGroupSetBits(s_ev, BIT_CFG);
+    }
+    return true;
+}
+
+void net_wifi_forget(const char *ssid)
+{
+    for (int i = 0; i < s_nnets; i++) {
+        if (strcmp(s_nets[i].ssid, ssid) == 0) {
+            memmove(&s_nets[i], &s_nets[i + 1], (s_nnets - i - 1) * sizeof(cred_t));
+            s_nnets--;
+            nvs_save_nets();
+            return;
+        }
+    }
 }
 
 bool net_handle_cfg(const cJSON *msg, link_via_t via)
@@ -493,20 +669,10 @@ bool net_handle_cfg(const cJSON *msg, link_via_t via)
                     break;
                 }
             }
-        } else if (ssid && *ssid && strlen(ssid) < 33 && (!pass || strlen(pass) < 65)) {
-            int k = -1;
-            for (int i = 0; i < s_nnets; i++) {
-                if (strcmp(s_nets[i].ssid, ssid) == 0) k = i;
-            }
-            if (k < 0) {
-                if (s_nnets == MAX_NETS) {   // cheio: sai a mais antiga
-                    memmove(&s_nets[0], &s_nets[1], (MAX_NETS - 1) * sizeof(cred_t));
-                    s_nnets--;
-                }
-                k = s_nnets++;
-            }
-            strlcpy(s_nets[k].ssid, ssid, sizeof(s_nets[k].ssid));
-            strlcpy(s_nets[k].pass, pass ? pass : "", sizeof(s_nets[k].pass));
+        } else if (nets_put(ssid, pass)) {
+            reply_cfg(via, true, NULL);
+            if (via == LINK_USB || s_info.state != NET_ONLINE) xEventGroupSetBits(s_ev, BIT_CFG);
+            return true;
         } else {
             reply_cfg(via, false, "ssid/pass inválidos");
             return true;
@@ -563,6 +729,7 @@ void net_init(void)
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);       // poupança com latência aceitável
     ESP_ERROR_CHECK(esp_wifi_start());
-    strlcpy(s_mdns_hn, hn, sizeof(s_mdns_hn));   // o mDNS liga-se só para procurar o deckd (discover)
+    strlcpy(s_mdns_hn, hn, sizeof(s_mdns_hn));
+    relay_init();   // o mDNS liga-se só para procurar o deckd (discover)
     xTaskCreate(net_task, "net", 6144, NULL, 4, NULL);
 }

@@ -290,3 +290,28 @@ Um comando com confirmação de sucesso:
   cmd = "nmcli radio wifi off"
   done = "Wi-Fi desligado"
 ```
+
+## Relay pela Internet (DashDeck³ fora de casa)
+
+O cubo e o dashd ligam-se a um broker MQTT com TLS (ex.: EMQX Cloud Serverless, plano gratuito) quando o cubo não
+encontra o dashd na rede local. As mensagens vão cifradas de ponta a ponta com uma chave derivada do token (o broker
+só vê dados cifrados). Configuração em `~/.config/dashd/mqtt.toml` (fora do repositório, `chmod 600`):
+
+```toml
+host = "xxxx.ala.eu-central-1.emqxsl.com"
+port = 8883
+
+[dashd]
+user = "dashd"
+password = "…"
+
+[deck3]
+user = "deck3"
+password = "…"
+```
+
+O dashd envia ao cubo as credenciais `[deck3]` quando ele está ligado em casa. No cubo, as redes Wi-Fi de fora
+escolhem-se no ecrã "Redes Wi-Fi" (toque no ecrã sem ligação). Em casa o relay não é usado (o cubo liga-se
+diretamente ao dashd e, se estiver no relay, volta à ligação local assim que a encontra). Interruptor em
+Config › Wi-Fi › "Internet fora de casa (relay)": desligado, o dashd sai do broker e o cubo deixa de o usar. Precisa de `python3-paho-mqtt` e
+`python3-cryptography` (o `setup/install.sh` instala-os). Pelo relay, a câmara envia quadros leves (~2 por segundo).

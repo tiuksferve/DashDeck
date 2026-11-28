@@ -29,6 +29,10 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `toast` | `text`, `level` (`ok` `warn` `err` `info`) | Aviso em fila, um de cada vez (2,5 a 7 s, conforme o tamanho do texto); repetidos são ignorados e esperam enquanto houver uma notificação |
 | `bg` | `key`, `off`, `d` (base64); no 1.º pedaço `w`, `h`, `pal` (16 ou 256 cores), `bpp` (8; senão 4); no último `last` | Imagem de fundo, como no DashDeck: os tiles dos mapas (4 bpp, usados pelo `plot` com o mesmo `bg`) e a paisagem do relógio (8 bpp, 240×240). Cada pedaço é confirmado com `{"t":"bgack","off":n,"ok":bool}`; fica na PSRAM (uma por profundidade) |
 | `emoji` | `cp` (U+100000+i, até 48), `w`, `h` (≤ 32), `d` (base64 RGB565A8) | Imagem de um emoji: no texto, o dashd troca cada emoji pelo código `cp` (imgfont no fallback das fontes `deck_font_*`). Responde `emojiack` (`cp`, `ok`). O cubo recebe imagens de 18 px |
+| `wifiui` | `pw` (abre a palavra-passe dessa rede; testes), `saved`, `show` (false fecha) | Ecrã "Redes Wi-Fi" do cubo: procurar, escolher e guardar uma rede sem o uConsole. Responde `{"t":"wifiui","open",...}` (diagnóstico) |
+| `relay` | `host`, `port`, `user`, `pass` (credenciais do broker; só pela USB ou pela rede de casa), `force` (testes: usar o relay mesmo em casa; também pelo relay), `enabled` (interruptor do relay; também pelo relay), `keep` (testes: muda sem largar a ligação atual), `clear` | Guarda a configuração do relay. Responde `relay` (`host`, `port`, `user`, `pass`: só se existe, `force`, `up`). O dashd envia as credenciais quando o `hello` mostra que faltam |
+| `relay?` | — | Pede o estado do relay |
+| `busytest` | — | Mostra o "a pensar" como depois de um toque (testes) |
 | `jpg` | `id` (tela), `off`, `d` (base64); no 1.º pedaço `size` (até 64 KB), no último `last` | Quadro da câmara (box Câmara: visor e galeria) desenhado no canvas do `plot` com `live`, centrado (maior que o canvas fica cortado). O dashd só envia o seguinte depois do `jpgack` |
 | `clkface` | `v` | Muda a face do relógio (testes e capturas; normalmente é o swipe) |
 | `bootanim` | — | Repete a sequência de arranque e volta à tela atual (testes e capturas) |
@@ -36,7 +40,7 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `clkzone` | `v` (zona `CZ_*` de `anim.h`) | Simula um toque no temporizador ou no alarme do cubo (testes) |
 | `varanda` | `wx` (`rain` `storm` `snow` ou ""), `sun` ([nascer, pôr] em minutos), `planes` ([{`id`, `alt` m, `dist` km}]), `boats` ([{`name`, `dist` milhas}]), `reload` (imagens novas no cartão); testes: `show` (true/false), `mode` (`day` `dusk` `night` `storm` `auto`), `ev` (`knock` `shake` `clap` `noise` `charge` `pet`) | Varanda do Romeu (cubo em pé girado à esquerda). O dashd manda os dados a cada 8 s enquanto está aberta; o cubo avisa com `{"t":"varanda","open":"1"}` (`"need":"1"` se faltarem as imagens) e `"open":"0"` ao fechar |
 | `perf` | — | Desempenho do ecrã desde o pedido anterior: responde `{"t":"perf","fps","refr_ms","draw_ms","wait_ms","secs"}` (testes) |
-| `mem` | — | Memória e stacks: responde `{"t":"mem","int","dma","psram"` (cada um `[livre, maior bloco, mínimo de sempre]`) e `"tasks"` (`[nome, folga mínima da stack em bytes, stack na PSRAM]`); responde mesmo com o LVGL ocupado (diagnóstico) |
+| `mem` | — | Memória e stacks: responde `{"t":"mem","int","dma","psram"` (cada um `[livre, maior bloco, mínimo de sempre]`) `"tasks"` (`[nome, folga mínima da stack em bytes, stack na PSRAM]`), `"marks"` (`[fase, ms, livre, mínimo até aí, maior bloco]`: fases do arranque e cada descida do mínimo com o contexto, ex. `screen@13`) e `"fail"` (reservas falhadas: `n`, `size`, `caps`, `fn`); responde mesmo com o LVGL ocupado (diagnóstico) |
 | `dbg` | — | Estado dos quadros desenhados em segundo plano e do trinco do `anim.c`; responde mesmo com o LVGL ocupado (diagnóstico) |
 | `shot` | | Captura do ecrã: o aparelho redesenha tudo e responde com `shotpx` (`x`, `y`, `w`, `h`, `d` = RGB565 em base64, por faixas) e `shotend` (`w`, `h`); o dashd monta o PNG (`deckctl.py shot [ficheiro]`) |
 | `notify` | `from`, `text`; `title`, `kind` (`alarm`, `squawk`), `sprite` (`mail` `clock` `plane`; sem ele, o do tipo), `dur` (s; sem ele, 6 a 20 s conforme o texto), `sound` (false = sem som) | Aviso por cima de tudo: sprite de 8 bits que cai e assenta e depois balança, abana ou pisca; som. Em fila: a seguinte só aparece quando a atual fecha. Um toque responde `{"t":"notify","act":"open"}` |
@@ -115,7 +119,7 @@ agitar) e `bat_low` que não tenham quem os ouça ficam no cartão e seguem no `
 
 | `t` | Campos | Quando |
 |---|---|---|
-| `hello` | `dev:"deck3"`, `fw`, `id`, `w`, `h`, `via`, `heap`, `psram`, `bat`, `chg`, `rssi`, `ip`, `bl`, `vol`, `caps` | Ao ligar o WebSocket, a pedido, ou pela USB sem host |
+| `hello` | `dev:"deck3"`, `fw`, `id`, `w`, `h`, `via`, `relay` (ligado pelo relay), `rlhost` (broker guardado, "" sem relay), `rlen` (interruptor do relay), `heap`, `psram`, `bat`, `chg`, `rssi`, `ip`, `bl`, `vol`, `caps` | Ao ligar o WebSocket, a pedido, ou pela USB sem host |
 | `tap` | `id` (tela), `item` | Toque num item (depois da confirmação, se houver) |
 | `btn` | `id`, `btn` | Botão da tela |
 | `slider` | `id`, `item`, `v` | Slider largado |
@@ -138,3 +142,26 @@ agitar) e `bat_low` que não tenham quem os ouça ficam no cartão e seguem no `
 | `jpgack` | `ok`, `ms` (tempo a descodificar e desenhar) | Depois do último pedaço de um `jpg` (`deckctl.py last jpgack`) |
 | `input` | `id`, `text` | ✓ no teclado de uma tela `input` (o dashd chama `on_input` do provider) |
 | `pong` | — | — |
+
+## Relay pela Internet (fora de casa)
+
+Sem o dashd na rede local (mDNS, último endereço, gateway), o cubo liga-se a um broker MQTT com TLS (ex.: EMQX
+Cloud) e troca as mesmas mensagens JSON, cifradas de ponta a ponta. Tópicos `dashdeck/<id>/u` (cubo → dashd) e
+`dashdeck/<id>/d` (dashd → cubo). K = SHA-256(`dashdeck-relay-v1` + token).
+
+| Mensagem | Conteúdo |
+|---|---|
+| `H` Nc[16] | cubo: começa a sessão |
+| `S` Nh[16] HMAC(K, "S" Nc Nh) | dashd: prova que conhece o token; a sessão usa Ks = HMAC(K, "K" Nc Nh) |
+| `D` ctr[8] AES-256-GCM(Ks) | as duas pontas; nonce = dir[4] ctr[8] (1 = dashd→cubo, 2 = cubo→dashd); ctr sempre a subir. Pode levar várias mensagens JSON separadas por `\n` (o cubo junta as rajadas: os brokers gratuitos limitam as mensagens por segundo) |
+| `R` | dashd: não conhece a sessão (reiniciou); o cubo recomeça |
+
+O cubo só conta como ligado depois da primeira `D` válida. Pelo relay, se não ouvir o dashd 30 s (ele pinga a cada
+2 s), o cubo recomeça a sessão. Em casa, o WebSocket tem sempre prioridade: o cubo só tenta o relay depois de não
+encontrar o dashd na rede local e, enquanto está no relay, procura-o de minuto a minuto e passa para a ligação local
+assim que o encontra. Interruptor na Config › Wi-Fi ("Internet fora de casa"): desligado, o dashd sai do broker e o
+cubo não usa o relay (guardado nos dois lados; o dashd acerta o do cubo no `hello`).
+
+**"A pensar":** depois de um toque numa box ou botão, se a resposta demorar mais de 0,25 s o cubo mostra um spinner
+ao centro até chegar uma tela nova, um aviso (ou, num botão, um `update`), no máximo 6 s. Um 2.º toque no mesmo
+item enquanto espera é ignorado.

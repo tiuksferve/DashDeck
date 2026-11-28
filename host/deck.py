@@ -38,6 +38,19 @@ STATE_DIR = paths.STATE
 TOKEN_FILE = paths.DECK3_TOKEN
 
 
+def lan_ip() -> str:
+    """IP do uConsole na rede local (para o OTA quando o cubo está ligado pelo relay mas em casa)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))   # não envia nada: só escolhe a interface de saída
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
 def load_token() -> str:
     """Token partilhado com o aparelho (gravado nele pelo setup/provision.py)."""
     TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -71,13 +84,29 @@ class WsLink:
         self.dev_id = ""
         self.local_ip = ""
         self.safe = None   # engine.lcd_safe (texto adaptado às fontes do aparelho)
+        self.relay = None  # fora de casa: envio pelo relay MQTT (relay.py), quando não há WebSocket
+        self.on_jpgack = None
 
     def send(self, msg: dict, raw: bool = False) -> None:
-        if not self.sock or not self.loop:
+        if not (self.sock and self.loop) and not self.relay:
             return
         data = json.dumps(msg if raw or not self.safe else self.safe(msg), ensure_ascii=False, separators=(",", ":"))
         sock = self.sock
-        asyncio.run_coroutine_threadsafe(self._send(sock, data), self.loop)
+        if sock and self.loop:
+            asyncio.run_coroutine_threadsafe(self._send(sock, data), self.loop)
+        elif self.relay:
+            self.relay(data)
+
+    def route(self, m: dict) -> None:
+        """Uma mensagem do aparelho (WebSocket ou relay) para a fila certa."""
+        if m.get("t") in ("bgack", "iconack", "emojiack", "file"):   # "file": cada pedaço escrito no cartão
+            self.acks.put(m)
+        elif m.get("t") == "jpgack":
+            self.jpg_acks.put(m)
+            if self.on_jpgack:
+                self.on_jpgack(m)
+        else:
+            self.events.put(("msg", m))
 
     async def _send(self, sock, data: str) -> None:
         try:
@@ -211,6 +240,39 @@ class DeckMixin:
             if name != "system":   # o Sistema é o do providers.py (mais completo)
                 providers.REGISTRY[name] = cls
 
+    @staticmethod
+    def relay_enabled() -> bool:
+        """Interruptor do relay (Config › Wi-Fi), guardado em ~/.config/dashd/deck3.json; ligado por omissão."""
+        import deckproviders
+        return bool(deckproviders.load_state().get("relay", True))
+
+    def set_relay_enabled(self, on: bool) -> None:
+        """Liga/desliga o relay nos dois lados: o dashd entra/sai do broker e o cubo passa a usá-lo ou não."""
+        import deckproviders
+        st = deckproviders.load_state()
+        st["relay"] = bool(on)
+        deckproviders.save_state(st)
+        if self.deck_session and self.deck_session.link:
+            self.deck_session.link.send({"t": "relay", "enabled": bool(on)}, raw=True)
+        if getattr(self, "relay", None):
+            if on:
+                self.relay.start()
+            else:
+                self.relay.stop()
+
+    def _relay_provision(self, hello: dict) -> None:
+        """Em casa (não pelo relay), envia ao cubo as credenciais do broker se lhe faltarem ou mudaram de broker, e
+        mantém o interruptor igual nos dois lados."""
+        import relay
+        on = self.relay_enabled()
+        if "rlen" in hello and bool(hello["rlen"]) != on:
+            self.link.send({"t": "relay", "enabled": on}, raw=True)
+        creds = relay.cube_credentials()
+        if not creds or hello.get("relay") or hello.get("rlhost") == creds["host"]:
+            return
+        log.info("a enviar ao cubo as credenciais do relay (%s)", creds["host"])
+        self.link.send(creds, raw=True)
+
     def is_deck(self) -> bool:
         return self.session.kind == "deck3"
 
@@ -218,7 +280,19 @@ class DeckMixin:
         """Servidor WebSocket (thread do asyncio) e o pedido da bateria a cada minuto."""
         if not self.deck_session:
             return
-        srv = Server(self, int(self.cfg_deck.get("port", 8765)), load_token())
+        token = load_token()
+        srv = Server(self, int(self.cfg_deck.get("port", 8765)), token)
+        link = self.deck_session.link
+
+        def jpgack(m, dev=self.deck_session.dev):
+            dev.last["jpgack"] = m   # deckctl.py last jpgack
+        link.on_jpgack = jpgack
+        import relay
+        self.relay = relay.Relay(link, token)   # fora de casa: o cubo liga-se pelo broker MQTT (relay.py)
+        if self.relay_enabled():
+            self.relay.start()
+        else:
+            log.info("relay desligado na Config")
         threading.Thread(target=lambda: asyncio.run(srv.main()), daemon=True, name="ws").start()
 
         def ticker():
@@ -472,6 +546,7 @@ class DeckMixin:
                 self.link.send({"t": "bat?", "n": 2})
                 self.link.send({"t": "ls", "path": "icons"})   # ícones que o cartão já tem
                 self.link.send({"t": "ls", "path": "varanda"})   # imagens da varanda do Romeu
+                self._relay_provision(data)
             return
         if t == "ls" and data.get("path") == "varanda":
             dev.var_files = {n for n, _size, _d in data.get("items", [])} if data.get("ok") else set()
@@ -566,9 +641,9 @@ class DeckMixin:
         dev, link = ds.dev, ds.link
         cmd = req.get("cmd")
         if cmd == "status":
-            devs = [{"id": dev.id, "screen": ds.stack[-1].get("id"), **dev.hello}] if link.sock else []
+            devs = [{"id": dev.id, "screen": ds.stack[-1].get("id"), **dev.hello}] if link.sock or link.relay else []
             return {"ok": True, "devices": devs, "port": int(self.cfg_deck.get("port", 8765))}
-        if not link.sock:
+        if not link.sock and not link.relay:
             return {"ok": False, "err": "nenhum DashDeck³ ligado"}
         if cmd == "last":
             return {"ok": True, "last": {dev.id: dev.last.get(req["t"]) if req.get("t") else dev.last}}
@@ -581,7 +656,8 @@ class DeckMixin:
         elif cmd == "ota":
             self.fw_path = Path(req["path"]).resolve()
             port = int(self.cfg_deck.get("port", 8765))
-            link.send({"t": "ota", "url": f"http://{link.local_ip}:{port}/fw/deck3.bin"})
+            ip = link.local_ip if link.sock else lan_ip()   # pelo relay: o cubo em casa vai buscá-lo à rede local
+            link.send({"t": "ota", "url": f"http://{ip}:{port}/fw/deck3.bin"})
         else:
             return {"ok": False, "err": f"comando desconhecido: {cmd}"}
         return {"ok": True, "devices": 1}
@@ -616,6 +692,8 @@ class Server:
                 pass
         link.sock, link.dev_id, link.local_ip = sock, dev_id, writer.get_extra_info("sockname")[0]
         log.info("ligado: %s de %s", dev_id, writer.get_extra_info("peername")[0])
+        if getattr(self.app, "relay", None):
+            self.app.relay.detach("(ligou-se em casa)")   # a ligação local tem prioridade
         link.events.put(("connected", None))
         try:
             while True:
@@ -624,14 +702,7 @@ class Server:
                     m = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                if m.get("t") in ("bgack", "iconack", "emojiack", "file"):   # "file": cada pedaço escrito no cartão
-                    link.acks.put(m)
-                elif m.get("t") == "jpgack":
-                    link.jpg_acks.put(m)
-                    if self.app.deck_session and self.app.deck_session.dev:
-                        self.app.deck_session.dev.last["jpgack"] = m   # deckctl.py last jpgack
-                else:
-                    link.events.put(("msg", m))
+                link.route(m)
         except (ws.Closed, asyncio.IncompleteReadError, ConnectionError):
             pass
         finally:
