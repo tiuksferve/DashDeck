@@ -372,9 +372,9 @@ def _city(cv: "_Canvas", w: int, h: int, HZ: int, L: float, G: float, cf: float,
                 cv.p[y * w + xx] = _mul(cv.p[y * w + xx], .8)
 
 
-def house_spot(w: int, h: int) -> tuple[int, int]:
+def house_spot(w: int, h: int, hz: int | None = None) -> tuple[int, int]:
     """Canto esquerdo e base da casa da paisagem do lago (o ESP desenha o cão ao lado)."""
-    return w - 94, h - 22 - 5
+    return w - 94, (hz or h - 22) - 5
 
 
 def light(minute: int, sr: int, ss: int) -> float:
@@ -402,15 +402,16 @@ SKY_KEY = (255, 0, 255)   # céu "vazio": o DashDeck³ desenha por trás o céu 
 
 
 def render_scene(w: int, h: int, minute: int, kind: str, sr: int, ss: int, epoch: float,
-                 scene: str = "lago", winter: bool = False, sky: bool = True) -> Image.Image:
+                 scene: str = "lago", winter: bool = False, sky: bool = True, hz: int | None = None) -> Image.Image:
     """Paisagem sem a hora nem as partículas (essas são do ESP). Devolve uma imagem RGB w x h.
     scene: "lago", "costa" ou "cidade". winter: terra com neve mesmo sem nevar (dezembro a fevereiro).
     sky=False (DashDeck³): o céu fica na cor SKY_KEY, sem estrelas, sol, lua nem nuvens (o cubo anima-o); o reflexo
-    no lago usa a cor do céu de cada linha."""
+    no lago usa a cor do céu de cada linha. hz: linha da água (por omissão a do DashDeck); o cubo põe-na mais acima
+    para o lago ter a proporção da face aurora e desenha ele a água (reflexo animado do céu)."""
     cv = _Canvas(w, h)
     shift = int(epoch / 300)
     # linha da água: o lago fica em baixo; na costa o mar começa a meio (a faixa da previsão fica por cima)
-    HZ = h - 22 if scene in ("lago", "cidade") else int(h * 0.56)
+    HZ = hz or (h - 22 if scene in ("lago", "cidade") else int(h * 0.56))
     cf = CLOUD_FACTOR.get(kind, 0)
     e = sun_elev(minute, sr, ss)
     L = light(minute, sr, ss)
@@ -558,7 +559,7 @@ def render_scene(w: int, h: int, minute: int, kind: str, sr: int, ss: int, epoch
             for r in range(hgt - 2):
                 wd = 1 + 2 * int(r / 2.2)
                 cv.rect(tx - wd // 2, base - hgt + r, wd, 1, snow_c if snowy and r % 3 == 0 else tree)
-        hx, _ = house_spot(w, h)
+        hx, _ = house_spot(w, h, HZ)
         wall = _mix(_hex("#3c3236"), _hex("#d6b892"), L)
         roof = snow_c if snowy else _mix(_hex("#3a1a20"), _hex("#b0473a"), L)
         cv.rect(hx, base - 8, 13, 8, wall)

@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import camclient
+import notifications
 import maptiles
 import meshbridge
 import routes
@@ -685,8 +686,25 @@ class MeshtasticProvider(Provider):
         self._detail_msg: dict | None = None    # mensagem aberta (para o Responder)
         self._detail_node: str | None = None    # nó aberto (para a Mensagem direta)
         self._dm_seen: set | None = None         # diretas recebidas já conhecidas (para o aviso)
+        self._ch_seen: set | None = None         # mensagens de canal recebidas já conhecidas (para o som)
         self._conv_key: str = ""                 # conversa aberta ("ch:0" ou "dm:!id")
+        self.sound = self._load_sound()          # som ao receber mensagens (no cubo); fica em mesh.json
         self.map = MeshMap(node, app, self)      # página Mapa
+
+    STATE = paths.CONFIG / "mesh.json"
+
+    def _load_sound(self) -> bool:
+        try:
+            return bool(json.loads(self.STATE.read_text()).get("sound", True))
+        except (OSError, ValueError, AttributeError):
+            return True
+
+    def _save_sound(self) -> None:
+        try:
+            self.STATE.parent.mkdir(parents=True, exist_ok=True)
+            self.STATE.write_text(json.dumps({"sound": self.sound}))
+        except OSError:
+            pass
 
     def pages(self) -> int:
         return len(self.PAGES)
@@ -761,7 +779,11 @@ class MeshtasticProvider(Provider):
             rows.append(["Air TX", f"{loc['air_util_tx']:.1f}%"])
         pos = self.br.position()
         rows.append(["Posição", f"{pos[0]:.4f}, {pos[1]:.4f}" if pos else "sem fix", None if pos else "warn"])
-        return {"tpl": "kv", "rows": [r if len(r) < 3 or r[2] else r[:2] for r in rows]}
+        out = {"tpl": "kv", "rows": [r if len(r) < 3 or r[2] else r[:2] for r in rows]}
+        if self._deck():   # no cubo: ligar/desligar o som das mensagens recebidas
+            out["buttons"] = [{"id": "sound", "label": "Som das mensagens: " + ("ligado" if self.sound else "desligado"),
+                               "color": "ok" if self.sound else "#8B98A5"}]
+        return out
 
     def _nos(self, d: dict) -> dict:
         now = time.time()
@@ -963,6 +985,10 @@ class MeshtasticProvider(Provider):
         if btn_id == "start" and self.start_cmd:
             spawn_detached(self.start_cmd, shell=True)
             return ("A iniciar o MeshDeckWeb...", "info")
+        if btn_id == "sound":
+            self.sound = not self.sound
+            self._save_sound()
+            return ("Som das mensagens " + ("ligado" if self.sound else "desligado"), "info")
         return None
 
     def on_tap(self, item_id: str):
@@ -1030,6 +1056,20 @@ class MeshtasticProvider(Provider):
             return []
         new = [m for m in dms if (m.get("from_id"), m.get("time"), m.get("text")) not in self._dm_seen]
         self._dm_seen |= keys
+        return new
+
+    def new_channel(self) -> list[dict]:
+        """Mensagens de canal recebidas desde a última vez (as que existiam no arranque não contam)."""
+        d = self.br.dash()
+        if not d or not d.get("connected"):
+            return []
+        ms = [m for m in d.get("messages", []) if not m.get("direct") and not m.get("outgoing")]
+        keys = {(m.get("from_id"), m.get("time"), m.get("text")) for m in ms}
+        if self._ch_seen is None:
+            self._ch_seen = keys
+            return []
+        new = [m for m in ms if (m.get("from_id"), m.get("time"), m.get("text")) not in self._ch_seen]
+        self._ch_seen |= keys
         return new
 
     def sender_name(self, m: dict) -> str:
@@ -1424,10 +1464,22 @@ class TargetMapProvider(Provider):
         self._active = (0.0, False)
         self.started_here = False
 
+    def _varanda_holds(self) -> bool:
+        """A varanda do Romeu está aberta no cubo: o receptor continua (ela mostra o que ele recebe); desliga-se quando
+        ela fechar (deck.py chama on_leave outra vez)."""
+        dev = getattr(getattr(self.app, "deck_session", None), "dev", None)
+        if dev is not None and getattr(dev, "var_open", False):
+            self.defer_leave = True
+            return True
+        self.defer_leave = False
+        return False
+
     def on_leave(self) -> None:
         """Saiu-se da tela (e dos detalhes): se foi o DashDeck a ligar o serviço, desliga-o para o SDR
         ficar livre para outros programas. keep_running = true no config mantém-no ligado."""
         if not self.started_here or self.node.get("keep_running", False):
+            return
+        if self._varanda_holds():
             return
         self.started_here = False
 
@@ -1606,7 +1658,7 @@ class TargetMapProvider(Provider):
         return (f"Seguindo {name}", "info")
 
     def build_map(self) -> dict:
-        W, H = self.app.canvas_area()
+        W, H = self.app.map_area()
         if W < H:
             H = min(H, 220)
         plot = {"w": W, "h": H, "center": True, "cross": False, "pts": []}
@@ -1618,6 +1670,7 @@ class TargetMapProvider(Provider):
     def no_data(self, out: dict, plot: dict) -> dict:
         """Mapa sem dados: o estado do serviço e o botão para o ligar ou desligar."""
         plot["msg"] = f"Sem dados\n{self.unit} {'a arrancar...' if self.active() else 'desligado'}"
+        plot["h"] = min(plot["h"], self.app.canvas_area()[1])   # o botão por baixo cabe sem rolar
         if self.active():
             out["buttons"] = [{"id": "stop", "label": f"Desligar {self.unit}", "color": "err",
                                "confirm": f"Desligar {self.unit}? O SDR fica livre."}]
@@ -2670,7 +2723,13 @@ class AioProvider(Provider):
         if not self.state:
             return self.error or "a ler..."
         on = [f[1] for f in self.FEATURES if self.state.get(f[0])]
-        return " · ".join(on) if on else "tudo desligado"
+        return " · ".join(on) if on else "Desligado"
+
+    def tile(self) -> dict:
+        """Box da tela inicial: com tudo desligado, o "Desligado" aparece a vermelho."""
+        if self.state and not any(self.state.get(f[0]) for f in self.FEATURES):
+            return {"sub_color": "#F85149"}
+        return {}
 
     def render(self, page: int = 0) -> dict:
         items = []
@@ -2751,6 +2810,7 @@ class ClockProvider(Provider):
     FACES = {"paisagem": 0, "retro": 1, "previsao": 2, "previsão": 2, "cidade": 3, "temporizador": 4, "alarme": 4}
     NFACES = 5
     SCENES = {0: "lago", 2: "costa", 3: "cidade"}
+    DECK_HZ = 168   # linha da água da paisagem no cubo (240x240), a mesma da face aurora (AB_HZ no anim.c)
     RING_S = 60
 
     def __init__(self, node, app):
@@ -2968,14 +3028,15 @@ class ClockProvider(Provider):
         if scene:
             winter = bool(self.node.get("winter_snow", True)) and now.tm_mon in (12, 1, 2)
             w, h = (240, 240) if deck else (self.app.esp_w, self.app.esp_h)
+            hz = self.DECK_HZ if deck else None   # no cubo: céu, terra e água como na face aurora
             key = f"clk{w}{scene[:2]}{'w' if winter else ''}{kind[:3]}{time.strftime('%d%H')}{minute % 60 // 5}"
             if deck:
-                key += "k"   # com o céu vazio (cor-chave): não confundir com uma cena antiga no cartão/memória
+                key += "k2"   # céu vazio (cor-chave) e lago mais alto: não confundir com uma cena antiga no cartão
             cached = self._scene_deck if deck else self._scene
             if not cached or cached[0] != key:
                 t0 = time.monotonic()
                 img = self.cs.render_scene(w, h, minute, kind, sr, ss, time.time(), scene=scene, winter=winter,
-                                           sky=not deck)   # no cubo o céu é animado no aparelho
+                                           sky=not deck, hz=hz)   # no cubo o céu e a água são animados no aparelho
                 cached = self.cs.scene_bg(key, img)
                 if deck:
                     self._scene_deck = cached
@@ -2983,9 +3044,11 @@ class ClockProvider(Provider):
                     self._scene = cached
                 log.debug("relógio: cena %s em %.2f s", key, time.monotonic() - t0)
             clock["bg"] = key
+            if hz:
+                clock["hz"] = hz
             scr["_bg"] = cached
             if scene == "lago":   # o cão junto à casa: brinca de dia com tempo seco, senão dorme
-                hx, base = self.cs.house_spot(w, h)
+                hx, base = self.cs.house_spot(w, h, hz)
                 play = not night and kind in ("limpo", "parcial", "nublado")
                 clock["pet"] = [hx, base, round(self.cs.light(minute, sr, ss) * 100), int(play)]
         return scr
@@ -4422,6 +4485,8 @@ class SondeProvider(TargetMapProvider):
         aí continua até o sonderx sair sozinho depois da aterragem (idle_stop)."""
         if not self.started_here or self.node.get("keep_running", False):
             return
+        if self._varanda_holds():
+            return
         if self.flight and self.flight.age() < 600:
             self.app.events.put(("toast", (f"Sondas: continua a receber {self.flight.id}", "info")))
             return
@@ -4910,11 +4975,80 @@ class SharesProvider(Provider):
         return None
 
 
+# ------------------------------------------------------------------ notificações
+
+class NotificationsProvider(Provider):
+    """Box Notificações: todas as mensagens que o sistema emite (avisos, mensagens diretas do MeshDeck, squawks,
+    alarmes, bateria do cubo), da mais recente para a mais antiga; um toque mostra os detalhes. O selo vermelho conta as
+    não lidas desde a última vez que a box foi aberta."""
+    LEVEL = {"ok": "#4BE38A", "warn": "#FFB23E", "err": "#FF5470", "info": "#E6EDF3"}
+    KIND = {"aviso": "Aviso", "mensagem": "Mensagem direta", "squawk": "Emergência (squawk)", "alarme": "Alarme",
+            "bateria": "Bateria", "fora": "Fora de casa"}
+    SHOW = 80
+
+    def __init__(self, node, app):
+        super().__init__(node, app)
+        self._sel: dict | None = None
+
+    @staticmethod
+    def _when(ts: float) -> str:
+        t = time.localtime(ts)
+        return time.strftime("%H:%M" if time.strftime("%Y%m%d", t) == time.strftime("%Y%m%d") else "%d/%m %H:%M", t)
+
+    def summary(self) -> str:
+        n = notifications.unread()
+        if n:
+            return f"{n} nova{'s' if n > 1 else ''}"
+        items = notifications.all_items()
+        return items[-1]["text"][:40] if items else "sem mensagens"
+
+    def badge(self) -> str:
+        n = notifications.unread()
+        return str(n) if n else ""
+
+    def render(self, page: int = 0) -> dict:
+        notifications.mark_seen()   # aberta: as que estão à vista contam como lidas
+        items = []
+        for it in reversed(notifications.all_items()[-self.SHOW:]):
+            kind = self.KIND.get(it.get("kind", ""), it.get("kind", ""))
+            title = it.get("title") or kind or "Aviso"
+            col = "#58A6FF" if it.get("kind") == "mensagem" else self.LEVEL.get(it.get("level"), "#E6EDF3")
+            items.append({"id": f"n:{it['ts']}", "label": f"{title}: {it['text']}" if it.get("title") else it["text"],
+                          "sub": f"{self._when(it['ts'])} · {it.get('source', '')}", "color": col})
+        out = {"tpl": "list", "items": items, "empty": "Sem notificações"}
+        if items:
+            out["buttons"] = [{"id": "clear", "label": "Apagar todas", "color": "err",
+                               "confirm": "Apagar todas as notificações?"}]
+        return out
+
+    def on_tap(self, item_id: str):
+        if not item_id.startswith("n:"):
+            return None
+        it = next((i for i in notifications.all_items() if f"n:{i['ts']}" == item_id), None)
+        if not it:
+            return ("Esta notificação já não existe", "warn")
+        lvl = {"ok": "ok", "warn": "aviso", "err": "erro", "info": "informação"}.get(it.get("level"), it.get("level"))
+        rows = [["Quando", time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(it["ts"]))],
+                ["Origem", it.get("source", "?")],
+                ["Tipo", self.KIND.get(it.get("kind", ""), it.get("kind", "?"))],
+                ["Nível", lvl, {"aviso": "warn", "erro": "err", "ok": "ok"}.get(lvl, "sub")]]
+        if it.get("title"):
+            rows.append(["De", it["title"]])
+        rows.append(["Mensagem", it["text"]])
+        return {"id": "notif", "label": "Notificação", "tpl": "kv", "rows": rows, "owner": self.node["id"]}
+
+    def on_button(self, btn_id: str):
+        if btn_id == "clear":
+            notifications.clear()
+            return ("Notificações apagadas", "ok")
+        return None
+
+
 REGISTRY = {"system": SystemProvider, "gps": GpsProvider, "adsb": AdsbProvider, "ais": AisProvider,
             "mesh": MeshtasticProvider, "clock": ClockProvider, "aio": AioProvider, "sdr": SdrProvider,
             "net": NetworkProvider, "console": ConsoleProvider, "windows": WindowsProvider,
             "camera": CameraProvider, "stocks": StocksProvider, "sonde": SondeProvider,
-            "shares": SharesProvider}
+            "shares": SharesProvider, "notifications": NotificationsProvider}
 
 
 def create(name: str, node: dict, app) -> Provider:

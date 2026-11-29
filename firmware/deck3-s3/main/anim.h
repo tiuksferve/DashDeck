@@ -71,8 +71,14 @@ typedef struct {
     const char *status;   // estado da ligação
     int shift;            // deslocamento anti-marcas (0..8)
     const sky_t *sky;     // céu real (relógio do uConsole); NULL = noite com estrelas (fora de casa)
+    const char *led;      // letreiro LED por baixo da bateria (face cubo do relógio): sem a data nem o estado;
+                          // '\x10'..'\x15' mudam a cor, '\x07' é um ponto separador
 } away_t;
 void anim_away_draw(uint32_t *buf, int w, int h, int stride, float t, const away_t *a);
+// Ecrã "sem ligação" (sem o uConsole nem pela rede de casa nem pelo relay): fundo com estrelas e o ícone do Wi-Fi em
+// pixel art pelo estado (0 sem Wi-Fi, a procurar; 1 sem redes guardadas; 2 Wi-Fi ligado mas o uConsole não responde).
+// Os textos e o botão "Escolher rede Wi-Fi" são do ui.c, por cima.
+void anim_offline_draw(uint32_t *buf, int w, int h, int stride, float t, int state);
 
 // ---- relógio do uConsole (tpl "clock"): faces em ecrã inteiro.
 #include "bg.h"
@@ -94,6 +100,7 @@ typedef struct {
     uint8_t icon[256];    // ícone do tempo 16x16 (índices na paleta, 0 = transparente)
     uint32_t icon_pal[8];
     const bgimg_t *scene; // paisagem (240x240, 8 bpp) enviada pelo dashd, ou NULL
+    int hz;               // linha da água na paisagem (0 = a antiga, LO-22): por baixo, o cubo desenha o lago
     int anim;             // CLK_RAIN...
     bool night;
     sky_t sky;            // céu real (faces aurora e colorida)

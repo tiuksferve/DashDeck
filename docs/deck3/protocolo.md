@@ -8,6 +8,7 @@ Os providers do DashDeck geram telas que o DashDeck³ já entende (`menu`, `list
 | Transporte | Formato | Uso |
 |---|---|---|
 | **Wi-Fi** (normal) | WebSocket `ws://<uConsole>:8765/deck?id=<mac>&token=<token>&fw=<versão>`, um JSON por frame de texto | Tudo |
+| **Wi-Fi, binário** | Frame binário `A` + PCM 16 bits mono a 16 kHz (100 ms) | Áudio do rádio (host → aparelho); vai direto para a fila de áudio, sem passar pela fila de mensagens. Pelo relay não há áudio |
 | **USB** (reserva) | USB-Serial-JTAG, uma linha JSON por mensagem; logs do ESP como linhas `# ...` | Configurar (Wi-Fi, token, host) e depurar |
 
 As respostas do aparelho vão pelo transporte de onde chegou a última mensagem do host.
@@ -38,7 +39,9 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `bootanim` | — | Repete a sequência de arranque e volta à tela atual (testes e capturas) |
 | `pomo` | `show` (true/false), `z` (1 iniciar/pausar, 2 reiniciar, 3 pular), `left` (s) | Ecrã do Pomodoro sem girar o cubo (testes) |
 | `clkzone` | `v` (zona `CZ_*` de `anim.h`) | Simula um toque no temporizador ou no alarme do cubo (testes) |
-| `varanda` | `wx` (`rain` `storm` `snow` ou ""), `sun` ([nascer, pôr] em minutos), `planes` ([{`id`, `alt` m, `dist` km}]), `boats` ([{`name`, `dist` milhas}]), `reload` (imagens novas no cartão); testes: `show` (true/false), `mode` (`day` `dusk` `night` `storm` `auto`), `ev` (`knock` `shake` `clap` `noise` `charge` `pet`) | Varanda do Romeu (cubo em pé girado à esquerda). O dashd manda os dados a cada 8 s enquanto está aberta; o cubo avisa com `{"t":"varanda","open":"1"}` (`"need":"1"` se faltarem as imagens) e `"open":"0"` ao fechar |
+| `varanda` | `wx` (`rain` `storm` `snow` ou ""), `sun` ([nascer, pôr] em minutos), `planes` ([{`id`, `alt` m, `dist` km}]), `boats` ([{`name`, `dist` milhas}]), `sondes` ([{`id`, `alt` m, `dist` km}]; só voos ao vivo); as três listas vão sempre (vazias = deixou de haver), `reload` (imagens novas no cartão); testes: `show` (true/false), `mode` (`day` `dusk` `night` `storm` `auto`), `ev` (`knock` `shake` `clap` `noise` `charge` `pet`) | Varanda do Romeu: abre-se pela box da tela inicial (`type = "varanda"`; o dashd manda `show: true`). `temp`, `tmax`, `tmin`, `icon` (0 limpo, 1 nuvens, 2 chuva, 3 trovoada, 4 neve) para o tempo junto ao relógio; `rx` (`adsb` `ais` `sonde` ou "") e `rxs` (texto) realçam o receptor na barra de rodapé. O cubo pede um receptor com `{"t":"varanda","rx":"adsb"}` (botões da barra); o dashd liga-o e desliga-o quando a varanda fecha. O dashd manda os dados a cada 8 s enquanto está aberta; o cubo avisa com `{"t":"varanda","open":"1"}` (`"need":"1"` se faltarem as imagens) e `"open":"0"` ao fechar |
+| `radio` | `show` (true/false); `list` `[[décimas de MHz, nome, estilo, cor, dB]]` (dB -1 = não se ouve), `scanned`, `band` (varrimento: um byte por 100 kHz de 87,5 a 108, dB×4, base64); `state` (`conn` `play` `scan` `busy` `err`), `f` (décimas; com `set` o cubo adota-a), `snr`, `sig` (0..1), `st` (piloto estéreo), `rds`, `ps`, `rt`, `pi`, `spec` (96 bytes, ±512 kHz, base64), `cpu`, `p` (progresso do varrimento), `who` (quem tem o SDR), `msg` (erro); testes: `page`, `tap` (`drag:<décimas>`) | Box Rádio (`type = "radio"`; o dashd manda `show: true`). O áudio vem nos frames binários `A` |
+| `snn` | `show` (true/false), `page` (0 Rede, 1 Dados, 2 Ajustes); testes: `clap`, `shake` (true) | Box SNN (`type = "snn"`; o dashd manda `show: true`). A rede de neurónios de impulsos corre toda no cubo: parâmetros no NVS (`snn_*`), pesos no cartão (`deck3/snn_pesos.txt`, gravados ao fechar e a cada 5 min) |
 | `perf` | — | Desempenho do ecrã desde o pedido anterior: responde `{"t":"perf","fps","refr_ms","draw_ms","wait_ms","secs"}` (testes) |
 | `mem` | — | Memória e stacks: responde `{"t":"mem","int","dma","psram"` (cada um `[livre, maior bloco, mínimo de sempre]`) `"tasks"` (`[nome, folga mínima da stack em bytes, stack na PSRAM]`), `"marks"` (`[fase, ms, livre, mínimo até aí, maior bloco]`: fases do arranque e cada descida do mínimo com o contexto, ex. `screen@13`) e `"fail"` (reservas falhadas: `n`, `size`, `caps`, `fn`); responde mesmo com o LVGL ocupado (diagnóstico) |
 | `dbg` | — | Estado dos quadros desenhados em segundo plano e do trinco do `anim.c`; responde mesmo com o LVGL ocupado (diagnóstico) |
@@ -72,7 +75,7 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 
 | `t` | Campos | Efeito |
 |---|---|---|
-| `wifi` | `ssid`, `pass` · `del` · `clear` · `scan` | Acrescenta/atualiza (até 8; sai a mais antiga), apaga uma ou todas; `scan: true` procura redes (com o Wi-Fi ligado) e responde `wifi_scan` |
+| `wifi` | `ssid`, `pass`, `now` · `del` · `clear` · `scan` | Acrescenta/atualiza (até 8; sai a mais antiga; `now: true` liga já a essa rede), apaga uma ou todas; `scan: true` procura redes (com o Wi-Fi ligado) e responde `wifi_scan` |
 | `token` | `v` | Token do deckd (só USB) |
 | `host` | `addr` (`ip:porta`, `""` = automático) | Endereço fixo do deckd (só USB) |
 | `cfg?` / `wifi?` | — | Responde `cfg` |
@@ -87,8 +90,8 @@ Resposta: `{"t":"cfg","ok":true,"nets":[...],"state":"...","ssid","ip","host","t
 | `list` | `items`: `id`, `label`, `sub`, `right`, `color`, `bg`, `confirm`; `empty` |
 | `kv` | `rows`: `[chave, valor, cor?]` (cor `#rrggbb`, `ok`, `warn`, `err`, `sub`, `accent`) |
 | `text` | `text` |
-| `input` | `to`, `to_sub` (card do destino; toque: `tap` com `item:"dest"`), `placeholder`, `max` (caracteres), `text`. Caixa de texto e teclado PT (minúsculas/maiúsculas, números e símbolos, acentos). ✓ envia `input`. O texto escrito fica num rascunho da tela (sobrevive a um `update`, ao seletor do destino e ao voltar) |
-| `clock` | `clock`: o do DashDeck (`wx`, `icon`, `bg`, `anim`, `night`, `pet`) e `sky` (o céu de agora, com as contas da paisagem: `l` luz do dia, `g` brilho do nascer/pôr do sol, `cf` nuvens, 0..100; `sun`/`moon` posição no arco 0..100 ou -1; `ph` fase da lua, 50 = cheia). Ecrã inteiro com as faces do cubo: paisagem (a cena `bg` com chuva/neve e o cão), aurora boreal, o cubo, temporizador e alarme. Swipe troca a face (fica no cubo); um toque volta, menos nas zonas do temporizador e alarme. O temporizador e o alarme são só do cubo (guardados na NVS, contados mesmo sem uConsole e tocados na coluna do cubo); os do DashDeck tocam só no C6 e no uConsole |
+| `input` | `to`, `to_sub` (card do destino; toque: `tap` com `item:"dest"`), `placeholder`, `max` (caracteres), `text`, `password` (texto escondido, numa linha). Caixa de texto e teclado PT (minúsculas/maiúsculas, números e símbolos, acentos). ✓ envia `input`. O texto escrito fica num rascunho da tela (sobrevive a um `update`, ao seletor do destino e ao voltar) |
+| `clock` | `clock`: o do DashDeck (`wx`, `icon`, `bg`, `anim`, `night`, `pet`) e `sky` (o céu de agora, com as contas da paisagem: `l` luz do dia, `g` brilho do nascer/pôr do sol, `cf` nuvens, 0..100; `sun`/`moon` posição no arco 0..100 ou -1; `ph` fase da lua, 50 = cheia). `hz`: linha da água da paisagem (240×240); o dashd desenha a terra com o lago a começar aí e o cubo desenha a água (reflexo animado do céu, como na aurora). Ecrã inteiro com as faces do cubo: paisagem (a cena `bg` com chuva/neve e o cão), aurora boreal (sempre de noite e com aurora; a hora e o tempo em baixo, sobre o lago), o cubo (por baixo da bateria, um letreiro LED com a data, a semana e o tempo), temporizador e alarme. Swipe troca a face (fica no cubo); um toque volta, menos na face do temporizador e alarme (aí só contam os botões). O temporizador e o alarme são só do cubo (guardados na NVS, contados mesmo sem uConsole e tocados na coluna do cubo); os do DashDeck tocam só no C6 e no uConsole |
 | `panel` | só os extras abaixo |
 | `image` | `src` (ficheiro do cartão, PNG ou JPG, ex. `scenes/praia.jpg`), `h` (altura, 320), `caption` |
 | todos | `bg_img`: imagem de fundo do cartão (cobre o corpo da tela). `title` com " · " mostra a parte de depois mais pequena e a cinzento ("Config · Ecrã e som") |
@@ -141,6 +144,7 @@ agitar) e `bat_low` que não tenham quem os ouça ficam no cartão e seguem no `
 | `wifi_scan` | `aps` `[{ssid, rssi, ch, lock, saved}]` · `err` | Resposta a `wifi` `scan` |
 | `jpgack` | `ok`, `ms` (tempo a descodificar e desenhar) | Depois do último pedaço de um `jpg` (`deckctl.py last jpgack`) |
 | `input` | `id`, `text` | ✓ no teclado de uma tela `input` (o dashd chama `on_input` do provider) |
+| `radio` | `open` (`1`/`0`) · `tune` (décimas de MHz) · `free` (`1`: parar quem tem o SDR) | Box Rádio aberta/fechada, sintonia (a arrastar a régua no máximo 4 por segundo), libertar o SDR |
 | `pong` | — | — |
 
 ## Relay pela Internet (fora de casa)
@@ -165,3 +169,8 @@ cubo não usa o relay (guardado nos dois lados; o dashd acerta o do cubo no `hel
 **"A pensar":** depois de um toque numa box ou botão, se a resposta demorar mais de 0,25 s o cubo mostra um spinner
 ao centro até chegar uma tela nova, um aviso (ou, num botão, um `update`), no máximo 6 s. Um 2.º toque no mesmo
 item enquanto espera é ignorado.
+
+**Redes Wi-Fi com o cubo ligado:** Config › Wi-Fi procura as redes à volta do cubo; as que o uConsole conhece vão com
+a palavra-passe dele; as outras abrem o teclado (`input` com `password`) e o dashd envia `{"t":"wifi","ssid","pass",
+"now":true}`: o cubo guarda e liga já a essa rede (se falhar, volta a uma das guardadas). Sem ligação nenhuma, o
+ecrã "Redes Wi-Fi" do próprio cubo (toque no ecrã sem ligação).

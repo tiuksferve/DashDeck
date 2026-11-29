@@ -1,7 +1,7 @@
 """WebSocket mínimo (RFC 6455) sobre asyncio, só com a biblioteca padrão.
 
-O /usr/bin/python3 do uConsole não tem `websockets`; o DashDeck³ só precisa de mensagens de texto,
-ping/pong e close, por isso isto chega e evita dependências.
+O /usr/bin/python3 do uConsole não tem `websockets`; o DashDeck³ só precisa de mensagens de texto (e binárias para
+o áudio do rádio), ping/pong e close, por isso isto chega e evita dependências.
 """
 from __future__ import annotations
 
@@ -68,6 +68,9 @@ class WebSocket:
 
     async def send(self, text: str) -> None:
         await self._send_frame(0x1, text.encode())
+
+    async def send_bytes(self, data: bytes) -> None:
+        await self._send_frame(0x2, data)
 
     async def ping(self) -> None:
         await self._send_frame(0x9, b"")

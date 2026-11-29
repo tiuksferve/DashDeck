@@ -483,10 +483,13 @@ class ConfigProvider(DeckProvider):
                     items.append({"id": "add:" + ss, "label": ss, "sub": "conhecida do uConsole · tocar para enviar",
                                   "right": f"{a['rssi']} dBm", "color": "#3EC6FF",
                                   "confirm": f"Enviar {ss} e a palavra-passe do uConsole para o DashDeck³?"})
+                elif a.get("lock"):
+                    items.append({"id": "unk:" + ss, "label": ss, "sub": "protegida · tocar para escrever a palavra-passe",
+                                  "right": f"{a['rssi']} dBm", "color": "#E6EDF3"})
                 else:
-                    items.append({"id": "unk:" + ss, "label": ss,
-                                  "sub": ("protegida" if a.get("lock") else "aberta") + " · desconhecida do uConsole",
-                                  "right": f"{a['rssi']} dBm", "color": "#8A97A8"})
+                    items.append({"id": "unk:" + ss, "label": ss, "sub": "aberta · tocar para ligar",
+                                  "right": f"{a['rssi']} dBm", "color": "#E6EDF3",
+                                  "confirm": f"Ligar o DashDeck³ à rede aberta {ss}?"})
         return {"tpl": "list", "items": items,
                 "buttons": [{"id": "scan", "label": "Procurar"},
                             {"id": "share", "label": "Copiar do uConsole", "color": "#2A323D",
@@ -531,9 +534,28 @@ class ConfigProvider(DeckProvider):
             s.send({"t": "wifi", "ssid": ss, "pass": psk})
             self._asked.pop("cfg?", None)
             return f"{ss} enviada"
-        if item.startswith("unk:"):
-            return "Ligue o uConsole a essa rede primeiro (fica com a palavra-passe) e volte a tocar"
+        if item.startswith("unk:"):   # rede que o uConsole não conhece: aberta liga já, protegida pede a palavra-passe
+            ss = item[4:]
+            ap = next((a for a in self.scan or [] if a.get("ssid") == ss), {})
+            if not ap.get("lock"):
+                s.send({"t": "wifi", "ssid": ss, "pass": "", "now": True})
+                self._asked.pop("cfg?", None)
+                return f"A ligar a {ss}…"
+            self._pw_ssid = ss
+            return {"id": "wifipw", "label": f"Wi-Fi · {ss}", "tpl": "input", "password": True, "max": 63,
+                    "placeholder": f"Palavra-passe de {ss}", "owner": self.node["id"]}
         return None
+
+    def on_input(self, text: str):
+        """Palavra-passe escrita no teclado (rede desconhecida do uConsole): o cubo guarda-a e liga já."""
+        ss = getattr(self, "_pw_ssid", "")
+        if not ss or not self.session:
+            return None
+        if len(text) < 8 or len(text) > 63:
+            return ("A palavra-passe do Wi-Fi tem de ter entre 8 e 63 caracteres", "err")
+        self.session.send({"t": "wifi", "ssid": ss, "pass": text, "now": True})
+        self._asked.pop("cfg?", None)
+        return ("back", f"{ss} guardada no DashDeck³ · a ligar")
 
     def on_button(self, btn_id: str):
         s = self.session

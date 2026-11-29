@@ -2,6 +2,8 @@
 
 ## Navegação
 
+Nas boxes do DashDeck³, o texto informativo que não cabe na largura corre da direita para a esquerda, sem parar, com o texto repetido logo atrás.
+
 | Ação | Como |
 |---|---|
 | Abrir um item | Toque no box ou no cartão |
@@ -54,6 +56,7 @@ Precisa do MeshDeckWeb a correr, ligado ao nó e com `--local-api on` (ver [inst
 - **Responder:** no detalhe de uma mensagem, o botão **Responder** abre as respostas rápidas do `config.toml` já com essa conversa como destino (o canal da mensagem ou, numa direta, o outro nó). O card azul do topo (**Para: …**) deixa mudar o destino. Tocar numa frase pede confirmação, envia e volta à mensagem. O `{pos}` é trocado pela posição.
 - **Mensagem direta:** no detalhe de um nó, o botão **Mensagem direta** abre as mesmas frases para esse nó (e, se tiver posição, **Seguir no mapa**).
 - **Aviso de mensagem direta:** quando chega uma mensagem direta (só as recebidas, não as de canal), aparece por cima de qualquer tela, também no relógio, uma animação: ondas de rádio fecham-se no centro, os pixels juntam-se num envelope verde que pulsa e o nome do remetente escreve-se por baixo. Depois sobe uma faixa com "Mensagem de …" e o texto. Se o ecrã estiver apagado ou o relógio escurecido, acende. Some ao fim de 5,5 s; um toque abre essa conversa e a mensagem, já com o **Responder**.
+- **Som das mensagens de canal (DashDeck³):** uma mensagem nova num canal toca um som curto no cubo quando está na tela inicial ou dentro do MeshDeck, menos na página **Conversas** (onde a mensagem já aparece). As diretas têm o aviso com som em qualquer tela. O botão **Som das mensagens** no **Painel** (só no cubo) liga e desliga os dois sons; o aviso das diretas continua a aparecer, sem som. Fica guardado em `~/.config/dashd/mesh.json`.
 - **Escrever:** o card "Escrever para …" no topo de cada conversa abre as frases para esse canal ou nó, mesmo sem responder a uma mensagem.
 - No menu principal, o box MeshDeck (Meshtastic) mostra "N ativos · M nós" e um **selo vermelho** com o número de mensagens não lidas.
 - A contagem é a mesma do MeshDeckWeb: ler no navegador também apaga o selo.
@@ -214,6 +217,7 @@ Os interruptores da placa AIO v2, como na aplicação **AIO v2 Controller**: um 
 **GPS**, **LoRa**, **SDR** e **USB**.
 
 - **Ligado:** fundo verde e "Ligado". **Desligado:** fundo normal e "Desligado".
+- Na tela inicial, o box AIO mostra os recursos ligados ("GPS · LoRa"); com tudo desligado mostra **Desligado** a vermelho.
 - Cada box mostra uma linha ao vivo: no GPS o fix (por exemplo "3D · 9 sat" ou "pelo Meshtastic"), no LoRa se o meshtasticd está ativo, no SDR quem o usa ("livre" ou "readsb · 1090 MHz"). Depois de medido, o consumo aparece no subtítulo ("Ligado · 0,9 W").
 - **Energia** (5.º box): bateria e potência total agora. Tocar abre o consumo de cada recurso e os botões **Medir**. A medição usa o `aiov2_ctl --measure`: mede a bateria com o recurso ligado e desligado (uns 5 s cada, por isso pede confirmação; no LoRa o meshtasticd reinicia). Só funciona a bateria, sem carregador. Os valores ficam guardados em `~/.config/dashd/aio_power.json`.
 - Tocar num box desligado liga o recurso. Num ligado, pede confirmação antes de desligar, porque
@@ -324,3 +328,35 @@ que arranca sozinho no boot):
 Duas páginas (swipe):
 - **uConsole:** hostname, uptime, CPU e load, temperatura, RAM, espaço livre em `/`, bateria e o IP de cada interface. Os valores ficam amarelos ou vermelhos acima dos limites (CPU acima de 80%, temperatura acima de 65 °C e 75 °C, menos de 1 GB livre, bateria abaixo de 15%).
 - **DashDeck:** versão do firmware, tamanho e orientação do ecrã e o cartão SD do ESP. **Vertical**/**Horizontal** troca a orientação e **Inverter** roda 180° (para o cabo do outro lado). Pede confirmação: o ESP reinicia em cerca de 5 s e volta à mesma tela. A escolha fica gravada no uConsole (`~/.config/dashd/state.json`) e passa à frente do `rotation` do `config.toml`.
+
+### SNN (só no DashDeck³)
+Uma rede de neurónios de impulsos a correr no próprio cubo. Cada neurónio é um ponto colorido que oscila sozinho e brilha quando dispara. O disparo empurra os vizinhos pelas ligações, que se vêem ténues, mais claras quanto mais fortes. Cada impulso percorre a ligação na cor de quem disparou. As ligações aprendem com STDP: se um neurónio dispara pouco antes de outro, a ligação entre os dois reforça; no caso contrário, enfraquece. Com o tempo, a rede sincroniza sozinha.
+
+A barra de rodapé tem três páginas:
+- **Rede:** os pontos, as ligações e os impulsos; no topo, a sincronia e os disparos por segundo.
+- **Dados:**
+  - matriz de pesos, com os neurónios ordenados pela posição;
+  - sincronia no último minuto (parâmetro de ordem de Kuramoto);
+  - processamento medido: sinapses ativas, memória dos pesos, passos por segundo e CPU;
+  - impulsos dos últimos 4 s, uma linha por neurónio.
+- **Ajustes:**
+  - neurónios (16 a 120; mudar recomeça a rede);
+  - acoplamento, reforço e enfraquecimento STDP;
+  - constante de tempo, ruído e alcance;
+  - **Potencial**, que mostra uma barra por neurónio a encher até ao disparo;
+  - **Esquecer o aprendido**.
+
+Tocar estimula os pontos à volta do dedo. Uma palma dá um impulso a todos; quatro ou mais palmas em ritmo ensinam esse período. Sacudir o cubo espalha os pontos por igual pela área, baralha as fases e enfraquece um pouco as ligações. Os ajustes ficam no cubo e os pesos no cartão (`deck3/snn_pesos.txt`), gravados ao fechar e a cada 5 minutos.
+
+### Rádio (só no DashDeck³)
+Rádio FM pelo RTL-SDR do uConsole, ouvido na coluna do cubo. Ao abrir a box, o dashd arranca o `radiod` (que arranca o servidor SDR `rtl_tcp`); ao fechar, pára-os e o SDR fica livre. Só funciona na rede de casa (pelo relay da Internet não há áudio).
+
+A barra de rodapé tem **✕**, três páginas e **◀ ▶** (estação anterior e seguinte):
+
+- **Rádio:** a frequência em grande (com **ST** quando a emissão é estéreo), o nome da estação e, por baixo, o texto do RDS (nome que a emissora envia, música a tocar) quando o sinal chega para o ler. A **régua de frequências** arrasta-se com o dedo para sintonizar à mão, em passos de 100 kHz; os quadradinhos coloridos são as estações. Por baixo, o espectro à volta da estação, o sinal, o SNR e o volume (**−**, **+** ou tocar na barra).
+- **Estações:** as rádios de Lisboa e as estações fortes achadas no varrimento ("Desconhecida"), com barras de sinal. As que não se ouvem onde o uConsole está ficam a cinzento. Tocar sintoniza.
+- **Sinal:** cascata do espectro, o varrimento da banda 87,5–108 MHz, e os dados técnicos (RDS, piloto estéreo, SNR, CPU do uConsole, áudio recebido e fila no cubo).
+
+Bater no lado direito do cubo (ou no topo) passa à estação seguinte, bater no lado esquerdo volta à anterior; agitar escolhe uma ao acaso. No cabeçalho ficam o estado (a tocar, a varrer, SDR ocupado), a hora e a bateria do cubo. Na primeira abertura (e depois a cada 7 dias) o rádio varre a banda (uns 4 s) para saber quais se ouvem.
+
+Se o SDR estiver em uso (ADS-B, AIS, Sondas ou outro programa), a página Rádio diz quem o tem: dois toques em **Libertar e ouvir** param-no, e ao fechar o Rádio o receptor volta a ligar-se. A última frequência e o varrimento ficam em `~/.config/dashd/radio.json`. O RDS precisa de sinal forte (com a antena pequena, só nas estações mais fortes).

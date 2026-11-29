@@ -1,6 +1,7 @@
 #include "imu.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "bsp/esp-bsp.h"
@@ -49,6 +50,9 @@ static int upright_pose(float ax, float ay, float az, float g, float gyro)
     return ORI_NONE;
 }
 
+static float s_dmax;
+static int s_good;
+
 static void imu_task(void *arg)
 {
     int ori = ORI_NONE, ori_cand = ORI_NONE;
@@ -60,7 +64,9 @@ static void imu_task(void *arg)
     int64_t shake_win = 0;
     while (true) {
         qmi8658_data_t d;
-        if (qmi8658_read_sensor_data(&s_dev, &d) == ESP_OK) {
+        if (qmi8658_read_sensor_data(&s_dev, &d) == ESP_OK &&
+            fabsf(d.accelX) < 75 && fabsf(d.accelY) < 75 && fabsf(d.accelZ) < 75) {   // saturada = leitura inválida
+            s_good++;
             s_info.ax = d.accelX; s_info.ay = d.accelY; s_info.az = d.accelZ;
             s_info.gx = d.gyroX; s_info.gy = d.gyroY; s_info.gz = d.gyroZ;
             int64_t now = esp_timer_get_time() / 1000;
@@ -93,17 +99,54 @@ static void imu_task(void *arg)
                 link_send_event("imu", "ori", ON[o], NULL, NULL);   // diagnóstico: a posição que o IMU viu
                 ori = o;
             }
-            // batida na mesa: um pico curto com o cubo parado antes (a varanda reage)
-            float dev = fabsf(g - 9.81f);
-            if (dev > 1.2f) last_move = now;
-            if (dev > 2.5f && dev < 14 && quiet_from && now - quiet_from > 400 && now - last_knock > 800 && gyro < 80) {
-                last_knock = now;
-                ui_imu_event(1);
+            // batida: um pico curto com o cubo parado antes (varanda, rádio). Mede-se o desvio do vetor em relação ao
+            // vetor em repouso (média lenta), não do módulo a 9,81: o sensor deste cubo lê ~8,8 em pé, e uma batida
+            // no topo (cubo assente na mesa) quase não muda o módulo. O lado vem do eixo x no 1.º instante do pico:
+            // +x aponta para a direita de quem olha; bater do lado direito empurra o cubo para a esquerda (x < 0).
+            static float r0[3] = {0, 0, 0};
+            static int k_pend;           // batida a decidir: guarda o pico durante 30 ms
+            static float k_vec[3], k_peak;
+            static int64_t k_t0;
+            if (r0[0] == 0 && r0[1] == 0 && r0[2] == 0 && fabsf(g - 9.81f) < 2) {
+                r0[0] = d.accelX; r0[1] = d.accelY; r0[2] = d.accelZ;
             }
-            if (dev < 0.6f && now - last_move > 400) quiet_from = quiet_from ? quiet_from : now;
-            else if (dev >= 0.6f) quiet_from = 0;
-            // agitar: 4 picos acima de 2,2 g em menos de 800 ms
-            if (g > 2.2f * 9.81f) {
+            float dx = d.accelX - r0[0], dy = d.accelY - r0[1], dz = d.accelZ - r0[2];
+            float dev = sqrtf(dx * dx + dy * dy + dz * dz);
+            // o repouso segue o cubo sempre que está quieto (também depois de pousado noutra face ou de um arranque
+            // com uma 1.ª leitura má); um toque dura ~10 ms e quase não o mexe
+            if (gyro < 20 && fabsf(g - 9.81f) < 2.5f) {
+                float k = dev > 1.5f ? 0.05f : 0.02f;
+                r0[0] += dx * k; r0[1] += dy * k; r0[2] += dz * k;
+            }
+            if (dev > s_dmax) s_dmax = dev;   // diagnóstico (vai no stream)
+            if (dev > 1.2f) last_move = now;
+            if (!k_pend && dev > 1.8f && dev < 40 && quiet_from && now - quiet_from > 300 && now - last_knock > 700 &&
+                gyro < 250) {
+                k_pend = 1;
+                k_t0 = now;
+                k_vec[0] = dx; k_vec[1] = dy; k_vec[2] = dz;
+                k_peak = dev;
+            } else if (k_pend) {
+                if (dev > k_peak) k_peak = dev;
+                if (now - k_t0 >= 30) {
+                    k_pend = 0;
+                    last_knock = now;
+                    float ax = fabsf(k_vec[0]), rest = sqrtf(k_vec[1] * k_vec[1] + k_vec[2] * k_vec[2]);
+                    int ev = ax > rest * 1.3f ? (k_vec[0] < 0 ? 4 : 3) : 1;   // 4 lado direito, 3 esquerdo, 1 topo/frente
+                    char b[64];
+                    snprintf(b, sizeof(b), "%.1f %.1f %.1f %.1f", k_peak, k_vec[0], k_vec[1], k_vec[2]);
+                    link_send_event("imu", "ev", ev == 4 ? "knock_r" : ev == 3 ? "knock_l" : "knock", "dev", b);
+                    ui_imu_event(ev);
+                }
+            }
+            if (dev < 0.8f && now - last_move > 300) quiet_from = quiet_from ? quiet_from : now;
+            else if (dev >= 0.8f && !k_pend) quiet_from = 0;
+            // agitar: 4 picos acima de 2,2 g em menos de 800 ms (conta subidas, não amostras: lê-se a 200 Hz)
+            static bool over;
+            bool edge = false;
+            if (!over && g > 2.2f * 9.81f) over = edge = true;
+            else if (over && g < 1.8f * 9.81f) over = false;
+            if (edge) {
                 if (now - shake_win > 800) { shake_win = now; shake_hits = 0; }
                 if (++shake_hits >= 4 && now - last_shake > 1500) {
                     last_shake = now;
@@ -124,11 +167,15 @@ static void imu_task(void *arg)
                 cJSON_AddNumberToObject(o, "gx", roundf(d.gyroX * 10) / 10);
                 cJSON_AddNumberToObject(o, "gy", roundf(d.gyroY * 10) / 10);
                 cJSON_AddNumberToObject(o, "gz", roundf(d.gyroZ * 10) / 10);
+                cJSON_AddNumberToObject(o, "dmax", roundf(s_dmax * 10) / 10);   // maior desvio desde o anterior
+                cJSON_AddNumberToObject(o, "n", s_good);                         // leituras válidas desde o anterior
+                s_dmax = 0;
+                s_good = 0;
                 link_send(o);
                 cJSON_Delete(o);
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(20));   // 50 Hz
+        vTaskDelay(pdMS_TO_TICKS(5));    // 200 Hz (o sensor dá 250): uma batida dura poucos ms
     }
 }
 
@@ -145,6 +192,11 @@ void imu_init(void)
     qmi8658_set_accel_odr(&s_dev, QMI8658_ACCEL_ODR_250HZ);
     qmi8658_set_gyro_range(&s_dev, QMI8658_GYRO_RANGE_512DPS);
     qmi8658_set_gyro_odr(&s_dev, QMI8658_GYRO_ODR_250HZ);
+    // passa-baixo do acelerómetro (13,37% do ODR, ~33 Hz): um toque de 1-2 ms espalha-se por ~10 ms e apanha-se a
+    // ~130 leituras por segundo (sem ele, as batidas no topo com o cubo na mesa passavam entre leituras)
+    uint8_t c5 = 0;
+    qmi8658_read_register(&s_dev, QMI8658_CTRL5, &c5, 1);
+    qmi8658_write_register(&s_dev, QMI8658_CTRL5, (c5 & ~0x07) | 0x07);
     qmi8658_set_accel_unit_mps2(&s_dev, true);
     qmi8658_set_gyro_unit_dps(&s_dev, true);
     s_info.ok = true;

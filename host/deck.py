@@ -97,6 +97,20 @@ class WsLink:
         elif self.relay:
             self.relay(data)
 
+    def send_bin(self, data: bytes) -> bool:
+        """Quadro binário (áudio do rádio). Só pela rede de casa: pelo relay não há áudio."""
+        sock = self.sock
+        if not (sock and self.loop):
+            return False
+        asyncio.run_coroutine_threadsafe(self._send_bytes(sock, data), self.loop)
+        return True
+
+    async def _send_bytes(self, sock, data: bytes) -> None:
+        try:
+            await sock.send_bytes(data)
+        except Exception as e:
+            log.debug("envio binário falhou: %s", e)
+
     def route(self, m: dict) -> None:
         """Uma mensagem do aparelho (WebSocket ou relay) para a fila certa."""
         if m.get("t") in ("bgack", "iconack", "emojiack", "file"):   # "file": cada pedaço escrito no cartão
@@ -136,7 +150,8 @@ class Dev:
         self.var_open = False
 
     def send(self, msg: dict) -> None:
-        self.sess.link.send(msg)
+        # redes Wi-Fi: o texto vai tal e qual (o filtro das fontes do cubo estragaria uma palavra-passe)
+        self.sess.link.send(msg, raw=msg.get("t") in ("wifi", "relay"))
 
     def set_bl(self, v: int) -> None:
         self.hello["bl"] = v
@@ -200,7 +215,7 @@ def group_uconsole(items: list[dict], ids: list[str]) -> list[dict]:
 class DeckMixin:
     """O que é do DashDeck³ no motor. Cada método só muda o comportamento quando a sessão atual é a do cubo
     (self.session.kind == "deck3"); para o DashDeck passa ao motor (super())."""
-    DECK_MSGS = {"key", "imu", "mic", "bat", "wifi_scan", "varanda", "bat_low", "offline_log", "cfg", "sd", "ls",
+    DECK_MSGS = {"key", "imu", "mic", "bat", "wifi_scan", "varanda", "radio", "bat_low", "offline_log", "cfg", "sd", "ls",
                  "file", "rm", "slider", "input", "ota", "pong"}
 
     def __init__(self, cfg: dict):
@@ -259,6 +274,66 @@ class DeckMixin:
                 self.relay.start()
             else:
                 self.relay.stop()
+
+    # --- varanda do Romeu (box da tela inicial)
+    def activate(self, child: dict) -> None:
+        if self.is_deck() and child.get("type") == "varanda":   # abre no cubo; a tela do dashd não muda
+            self.link.send({"t": "varanda", "show": True})
+            return
+        if self.is_deck() and child.get("type") == "snn":       # rede de neurónios de impulsos, toda no cubo
+            self.link.send({"t": "snn", "show": True})
+            return
+        if self.is_deck() and child.get("type") == "radio":     # FM pelo SDR, ouvido na coluna do cubo
+            self.link.send({"t": "radio", "show": True})
+            return
+        super().activate(child)
+
+    VAR_RX = {"adsb": "ADS-B", "ais": "AIS", "sonde": "Sondas"}
+
+    def _rx_provider(self, kind: str):
+        for node in varanda._nodes(self.cfg.get("menu", []) + self.cfg.get("dock", [])):
+            if node.get("provider") == kind:
+                return self.provider(node)
+        return None
+
+    def _rx_current(self) -> str:
+        """Receptor ligado agora (adsb, ais, sonde) ou ""."""
+        for kind in self.VAR_RX:
+            p = self._rx_provider(kind)
+            try:
+                if p and p.active():
+                    return kind
+            except Exception:
+                pass
+        return ""
+
+    def _varanda_rx(self, sess: Session, kind: str) -> None:
+        """Botão da barra da varanda: liga esse receptor (o SDR é um só: o anterior desliga-se) e responde o estado.
+        Desliga-se quando a varanda fechar (defer_leave)."""
+        prov = self._rx_provider(kind)
+        name = self.VAR_RX.get(kind, kind)
+        if not prov or not hasattr(prov, "_start"):
+            sess.link.send({"t": "varanda", "rx": "", "rxs": f"{name}: não configurado"})
+            return
+
+        def run():
+            try:
+                if not prov.active():
+                    prov._start()
+                prov.defer_leave = True   # a varanda segura-o; ao fechar, desliga-se (se não estiver noutra tela)
+                ok = False
+                for _ in range(20):
+                    prov._active = (0.0, False)
+                    if prov.active():
+                        ok = True
+                        break
+                    time.sleep(0.5)
+                sess.link.send({"t": "varanda", "rx": kind if ok else "", "rxs": f"{name} ligado" if ok else
+                                f"{name} não arrancou"})
+            except Exception as e:
+                log.warning("varanda: receptor %s: %s", kind, e)
+                sess.link.send({"t": "varanda", "rx": "", "rxs": f"{name}: erro"})
+        self.run_bg(run)
 
     def _relay_provision(self, hello: dict) -> None:
         """Em casa (não pelo relay), envia ao cubo as credenciais do broker se lhe faltarem ou mudaram de broker, e
@@ -342,6 +417,10 @@ class DeckMixin:
         para uma fila de botões por baixo (Ligar readsb, Centrar...) sem ter de rolar."""
         return (444, 320) if self.is_deck() else super().canvas_area()
 
+    def map_area(self) -> tuple[int, int]:
+        """No DashDeck³ o mapa desce até perto dos pontos das páginas (os avisos aparecem por cima dele)."""
+        return (444, 384) if self.is_deck() else super().map_area()
+
     def send_time(self) -> None:
         if not self.is_deck():
             return super().send_time()
@@ -355,6 +434,12 @@ class DeckMixin:
                 v["sub"] = self.provider(it["summary_of"]).summary() or v.get("sub", "")
             except Exception as e:
                 log.debug("summary %s: %s", it["id"], e)
+            return v
+        if self.is_deck() and it.get("type") == "radio":   # box Rádio: a última estação
+            import radio
+            v = super().item_view(it)
+            r = getattr(self, "radio", None)
+            v["sub"] = radio.summary(bool(r and r.open_ and r.proc))
             return v
         if self.is_deck() and not it.get("img") and it.get("type") != "launch" and it.get("icon") in DECK_ICON:
             img = DECK_ICON[it["icon"]]
@@ -556,8 +641,39 @@ class DeckMixin:
         if t == "bl":   # o cubo acordou do 0% (toque): o ciclo do botão segue a partir deste brilho
             dev.hello["bl"] = int(data.get("v", dev.hello.get("bl", 50)))
             return
+        if t == "radio":   # box Rádio: abrir/fechar, sintonizar, libertar o SDR
+            import radio
+            if not getattr(self, "radio", None):
+                self.radio = radio.Radio(self)
+            r = self.radio
+            if str(data.get("open")) == "1":
+                r.open(self.session)
+            elif str(data.get("open")) == "0":
+                self.run_bg(r.close)
+            if data.get("tune") is not None:
+                try:
+                    r.tune(int(data["tune"]))
+                except (TypeError, ValueError):
+                    pass
+            if str(data.get("free")) == "1":
+                r.free()
+            return
+        if t == "varanda" and data.get("rx"):   # botão da barra: ligar esse receptor
+            self._varanda_rx(self.session, str(data["rx"]))
+            return
         if t == "varanda":
+            was = getattr(dev, "var_open", False)
             dev.var_open = str(data.get("open")) == "1"
+            if dev.var_open and not was:   # abriu: realça o receptor que já estiver ligado
+                cur = self._rx_current()
+                self.link.send({"t": "varanda", "rx": cur, "rxs": f"{self.VAR_RX[cur]} ligado" if cur else
+                                "Escolha o que receber"})
+            if was and not dev.var_open:   # fechou: os receptores que ela segurava podem desligar-se agora
+                for prov in list(self.providers.values()):
+                    if getattr(prov, "defer_leave", False):
+                        prov.defer_leave = False
+                        if prov.node.get("id") not in {n.get("id") for s in self.sessions for n in s.stack}:
+                            prov.on_leave()
             if dev.var_open and data.get("need"):
                 self._varanda_upload(self.session)
             if dev.var_open:
@@ -589,6 +705,8 @@ class DeckMixin:
                 self.log_battery(data)
             elif t == "bat_low":
                 log.warning("bateria fraca no DashDeck³: %s%%", data.get("pct"))
+                import notifications
+                notifications.add(f"Bateria fraca: {data.get('pct')}%", "warn", "DashDeck³", "bateria")
                 os.spawnvp(os.P_NOWAIT, "notify-send", ["notify-send", "-u", "critical", "DashDeck³",
                                                         f"Bateria fraca: {data.get('pct')}%"])
             elif t in ("ota", "cfg"):

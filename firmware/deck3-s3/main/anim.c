@@ -1190,6 +1190,111 @@ static void battery_icon(int x, int y, int pct, bool chg, float t)
     }
 }
 
+void anim_offline_draw(uint32_t *buf, int w, int h, int stride, float t, int state)
+{
+    B = buf; BW = w; BH = h; BS = stride;
+    fill(0x04060B);
+    static bool init;
+    if (!init) {
+        stars_init(w, h);
+        init = true;
+    }
+    stars_draw(t, 60);
+    // ícone do Wi-Fi em blocos de 6 px: três arcos (leque de 90°, aberto para cima) e o ponto
+    const int Q = 6, cx = w / 2, cy = 190;
+    const int R[3][2] = {{30, 44}, {58, 72}, {86, 100}};
+    uint32_t on = state == 2 ? 0xFFB23E : 0x8A97A8, off = 0x1E2633;
+    int lit = state == 2 ? 3 : (int)(t * 2.5f) % 4;   // a procurar: os arcos acendem em sequência
+    for (int by = cy - 104; by <= cy + 12; by += Q) {
+        for (int bx = cx - 104; bx <= cx + 104; bx += Q) {
+            float dx = bx + Q / 2 - cx, dy = cy - (by + Q / 2);
+            float d = sqrtf(dx * dx + dy * dy);
+            uint32_t c = 0;
+            if (d <= 14) c = state == 2 || lit > 0 ? on : off;   // o ponto
+            else if (dy > 0 && fabsf(dx) <= dy)                   // dentro do leque
+                for (int k = 0; k < 3; k++)
+                    if (d >= R[k][0] && d <= R[k][1]) c = k < lit ? on : off;
+            if (!c) continue;
+            rect(bx, by, Q - 1, Q - 1, c);
+            rect(bx, by, Q - 1, 1, mix(c, 0xFFFFFF, 60));   // brilho em cima de cada bloco
+        }
+    }
+    if (state != 2) {   // sem Wi-Fi: um X vermelho no canto do ícone
+        for (int i = 0; i < 7; i++) {
+            rect(cx + 64 + i * Q, cy - 30 + i * Q, Q - 1, Q - 1, 0xFF5470);
+            rect(cx + 100 - i * Q, cy - 30 + i * Q, Q - 1, Q - 1, 0xFF5470);
+        }
+    }
+}
+
+// ---- letreiro LED (face cubo do relógio): painel de pontos, o texto passa da direita para a esquerda coluna a
+// coluna, como nos letreiros de rua. '\x10'..'\x15' mudam a cor, '\x07' é um ponto separador.
+#define LED_MAXC 1400
+EXT_RAM_BSS_ATTR static uint8_t s_led_col[LED_MAXC], s_led_ci[LED_MAXC];   // linhas acesas (bits 0..6) e cor
+static int s_led_n;
+EXT_RAM_BSS_ATTR static char s_led_txt[256];
+static const uint32_t LED_PAL[6] = {0xFFB000, 0xE8EEF8, 0x5EF2FF, 0xFF7AB6, 0x58A6FF, 0x5A6478};
+
+static void led_build(const char *txt)
+{
+    if (!strcmp(txt, s_led_txt)) return;
+    strlcpy(s_led_txt, txt, sizeof(s_led_txt));
+    char f[256];
+    fold(txt, f, sizeof(f));
+    int n = 0, ci = 0;
+    for (const char *p = f; *p && n < LED_MAXC - 8; p++) {
+        if (*p >= 0x10 && *p <= 0x15) { ci = *p - 0x10; continue; }
+        if (*p == 0x07) {   // separador: um ponto de 2x2 a meio, numa cor discreta
+            s_led_col[n] = 0; s_led_ci[n++] = 5;
+            s_led_col[n] = 0x18; s_led_ci[n++] = 5;
+            s_led_col[n] = 0x18; s_led_ci[n++] = 5;
+            s_led_col[n] = 0; s_led_ci[n++] = 5;
+            continue;
+        }
+        const g5_t *g = g5(*p);
+        int gw = (int)strlen(g->r[0]);
+        for (int k = 0; k < gw && n < LED_MAXC - 8; k++) {
+            uint8_t m = 0;
+            for (int r = 0; r < 7; r++)
+                if (g->r[r][k] == '1') m |= 1 << r;
+            s_led_col[n] = m;
+            s_led_ci[n++] = (uint8_t)ci;
+        }
+        s_led_col[n] = 0;
+        s_led_ci[n++] = (uint8_t)ci;
+    }
+    s_led_n = n;
+}
+
+static void led_sign(int x, int y, int w, const char *txt, float t)
+{
+    const int P = 7, D = 5, PAD = 9;   // passo e tamanho de cada LED; margem do painel
+    led_build(txt);
+    int cols = (w - 2 * PAD) / P, pw = cols * P + 2 * PAD - (P - D), ph = 7 * P + 2 * PAD - (P - D);
+    x += (w - pw) / 2;
+    rect(x - 3, y - 3, pw + 6, ph + 6, 0x2A303C);   // moldura
+    rect(x - 1, y - 1, pw + 2, ph + 2, 0x0E1118);
+    rect(x, y, pw, ph, 0x070606);
+    int total = s_led_n + cols;   // o texto entra pela direita e sai pela esquerda antes de voltar
+    int off = total > 0 ? (int)(t * 14) % total : 0;
+    for (int c = 0; c < cols; c++) {
+        int k = c + off - cols;   // coluna do texto nesta coluna do painel
+        uint8_t m = k >= 0 && k < s_led_n ? s_led_col[k] : 0;
+        uint32_t on = LED_PAL[k >= 0 && k < s_led_n ? s_led_ci[k] : 0];
+        int lx = x + PAD + c * P;
+        for (int r = 0; r < 7; r++) {
+            int ly = y + PAD + r * P;
+            if (m >> r & 1) {
+                rect(lx - 1, ly - 1, D + 2, D + 2, mix(0x070606, on, 70));   // brilho à volta
+                rect(lx, ly, D, D, on);
+                rect(lx + 1, ly + 1, 2, 2, mix(on, 0xFFFFFF, 150));          // reflexo
+            } else {
+                rect(lx, ly, D, D, 0x1A1714);                                 // LED apagado
+            }
+        }
+    }
+}
+
 void anim_away_draw(uint32_t *buf, int w, int h, int stride, float t, const away_t *a)
 {
     B = buf; BW = w; BH = h; BS = stride;
@@ -1257,7 +1362,7 @@ void anim_away_draw(uint32_t *buf, int w, int h, int stride, float t, const away
     B = buf; BW = w; BH = h; BS = stride;
     // hora grande, cada dígito com a sua cor da paleta
     int sc = a->pending < 0 ? 10 : 14;   // no relógio do uConsole, mais pequeno
-    int tw = pfont_width(a->time, sc), x = cx - tw / 2, y = (a->pending < 0 ? 136 : 120) + dy;
+    int tw = pfont_width(a->time, sc), x = cx - tw / 2, y = (a->led ? 124 : a->pending < 0 ? 136 : 120) + dy;
     char one[2] = {0, 0};
     for (const char *p = a->time; *p; p++) {
         one[0] = *p;
@@ -1266,9 +1371,10 @@ void anim_away_draw(uint32_t *buf, int w, int h, int stride, float t, const away
         x += pfont_width(one, sc) + sc;
     }
     B = buf; BS = stride;
-    pfont_draw(buf, w, h, stride, a->date, cx - pfont_width(a->date, 4) / 2, y + 7 * sc + 20, 4, 0xB8C2D0, 0, -1);
+    if (!a->led)
+        pfont_draw(buf, w, h, stride, a->date, cx - pfont_width(a->date, 4) / 2, y + 7 * sc + 20, 4, 0xB8C2D0, 0, -1);
     // bateria: uma pilha (não uma barra) com a percentagem ao lado
-    int by = y + 7 * sc + 64;
+    int by = y + 7 * sc + (a->led ? 36 : 64);
     if (a->bat >= 0) {
         char b[16];
         snprintf(b, sizeof(b), "%d%%", a->bat);
@@ -1277,6 +1383,11 @@ void anim_away_draw(uint32_t *buf, int w, int h, int stride, float t, const away
         pfont_draw(buf, w, h, stride, b, bx + 90 + 18, by + 6, 4, 0xE8F0FF, 0x0E1020, -1);
         B = buf; BW = w; BH = h; BS = stride;
         by += 16;
+    }
+    if (a->led) {   // letreiro por baixo da bateria
+        led_sign(20, y + 7 * sc + (a->bat >= 0 ? 36 + 40 + 44 : 50), w - 40, a->led, t);
+        B = buf; BW = w; BH = h; BS = stride;
+        return;
     }
     // eventos guardados e estado
     char ev[48];
@@ -1340,6 +1451,8 @@ static void about_aurora_init(void)
 }
 
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static int s_aur_top = 52;   // as cortinas não sobem acima desta linha (o nome no "Sobre"); na face aurora, mais alto
+static float s_aur_h = 1;    // altura das cortinas (na face aurora, sem a hora em cima, sobem mais)
 
 // k: céu real (relógio); NULL = noite limpa (o "Sobre"). De dia não há aurora (como no céu verdadeiro); ao crepúsculo
 // e com nuvens fica mais fraca; as nuvens, o sol e a lua seguem o dashd.
@@ -1410,13 +1523,13 @@ static void sky_layer(float t, const sky_t *k, int HZ, bool aurora, int *aur_out
             if (layer == 0) {
                 base = 112 + 8 * sinf(fx * 0.021f - t * 0.5f);
                 inten = 0.45f + 0.35f * sinf(fx * 0.017f + t * 0.6f);
-                hh = (int)(34 + 24 * inten);
+                hh = (int)((34 + 24 * inten) * s_aur_h);
             } else {
                 base = 118 + 9 * sinf(fx * 0.026f + t * 0.7f) + 5 * sinf(fx * 0.071f - t * 1.2f);
                 inten = 0.55f + 0.45f * sinf(fx * 0.033f + t * 0.9f) * sinf(fx * 0.012f - t * 0.35f + 1);
                 float ray = 0.75f + 0.25f * sinf(fx * 0.32f + 3 * sinf(fx * 0.05f + t * 0.8f));   // raios verticais suaves
                 inten *= ray;
-                hh = (int)(30 + 34 * inten);
+                hh = (int)((30 + 34 * inten) * s_aur_h);
             }
             if (inten < 0.08f) continue;
             int y0 = (int)base, ai = (int)(inten * (layer ? 190 : 110)) * aur / 256;
@@ -1424,7 +1537,7 @@ static void sky_layer(float t, const sky_t *k, int HZ, bool aurora, int *aur_out
                                 : mix(0x9A5CFF, 0xFF6FB8, (int)(128 + 127 * sinf(fx * 0.015f - t * 0.6f)));
             for (int kk = 0; kk < hh; kk++) {
                 int y = y0 - kk;
-                if (y < 52) break;   // não entra no nome / na hora
+                if (y < s_aur_top) break;   // não entra no nome
                 uint32_t c = layer && kk > hh * 2 / 3 ? mix(cl, 0xB070FF, (kk - hh * 2 / 3) * 256 / (hh / 3 + 1)) : cl;
                 blend(x, y, c, ai * (hh - kk) / hh);
             }
@@ -1472,6 +1585,24 @@ static void sky_layer(float t, const sky_t *k, int HZ, bool aurora, int *aur_out
     }
     if (aur_out) *aur_out = aurora ? aur : 0;
     if (bot_out) *bot_out = bot;
+}
+
+// lago: o que está por cima de HZ refletido (comprimido 2x), ondulado e mais escuro e azulado; animado, por isso
+// reflete o céu, as nuvens, o sol e a aurora de agora. Usado pela face aurora (e o "Sobre") e pela paisagem.
+static void lake(int HZ, float t)
+{
+    int phs = (int)(t * 3 * 256);
+    for (int y = HZ; y < LO; y++) {
+        int sy2 = HZ - 1 - (y - HZ) * 2;
+        if (sy2 < 0) sy2 = 0;
+        int off = ((y * 230 + phs) / 256) % 3 - 1;
+        for (int x = 0; x < LO; x++) {
+            int xx = x + off < 0 ? 0 : x + off >= LO ? LO - 1 : x + off;
+            uint32_t p = B[sy2 * BS + xx];
+            int r = ((p >> 16) & 255) * 5 / 8, g = ((p >> 8) & 255) * 5 / 8, b = (p & 255) * 2 / 3 + 10;
+            B[y * BS + x] = 0xFF000000u | (uint32_t)(r << 16 | g << 8 | (b > 255 ? 255 : b));
+        }
+    }
 }
 
 static void about_aurora(float t, const sky_t *k)
@@ -1528,18 +1659,7 @@ static void about_aurora(float t, const sky_t *k)
         float q = fmodf(t * 0.5f + i / 6.0f, 1);
         blend(hx + 11 + (int)(3 * sinf(q * 6 + t)), base - 17 - (int)(q * 22), 0x9098B0, (int)(110 * (1 - q)));
     }
-    int phs = (int)(t * 3 * 256);   // lago: reflexo ondulado e mais escuro
-    for (int y = HZ; y < LO; y++) {
-        int sy2 = HZ - 1 - (y - HZ) * 2;
-        if (sy2 < 0) sy2 = 0;
-        int off = ((y * 230 + phs) / 256) % 3 - 1;
-        for (int x = 0; x < LO; x++) {
-            int xx = x + off < 0 ? 0 : x + off >= LO ? LO - 1 : x + off;
-            uint32_t p = B[sy2 * BS + xx];
-            int r = ((p >> 16) & 255) * 5 / 8, g = ((p >> 8) & 255) * 5 / 8, b = (p & 255) * 2 / 3 + 10;
-            B[y * BS + x] = 0xFF000000u | (uint32_t)(r << 16 | g << 8 | (b > 255 ? 255 : b));
-        }
-    }
+    lake(HZ, t);
 }
 
 // Fundo escuro translúcido de bordas esbatidas atrás de um bloco de texto (como no DashDeck: a hora lê-se sobre
@@ -2049,17 +2169,33 @@ void anim_clock_draw(int face, uint32_t *buf, int w, int h, int stride, float t,
         face_timer(c, t);
         return;
     }
-    if (face == 2) {   // o cubo a rodar, a hora às cores, a bateria e o tempo
-        char wx[40] = "";
-        if (c->has_wx) snprintf(wx, sizeof(wx), "%d\xC2\xB0  %d/%d  CHUVA %d%%", c->temp, c->tmax, c->tmin, c->rain);
+    if (face == 2) {   // o cubo a rodar, a hora às cores, a bateria e, por baixo, o letreiro LED (data e tempo)
+        static const char *WD[7] = {"DOMINGO", "SEGUNDA-FEIRA", "TERÇA-FEIRA", "QUARTA-FEIRA", "QUINTA-FEIRA",
+                                    "SEXTA-FEIRA", "SÁBADO"};
+        static const char *MO[12] = {"JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO", "JULHO", "AGOSTO",
+                                     "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO"};
+        char led[200] = "";
+        time_t now = time(NULL);
+        struct tm tm;
+        localtime_r(&now, &tm);
+        int n = 0;
+        if (tm.tm_year > 120) {
+            char wk[4] = "";
+            strftime(wk, sizeof(wk), "%V", &tm);
+            n = snprintf(led, sizeof(led), "\x10" "%s %d DE %s \x15\x07 \x11" "SEMANA %s \x15\x07 ", WD[tm.tm_wday],
+                         tm.tm_mday, MO[tm.tm_mon], wk);
+        }
+        if (c->has_wx && n >= 0 && n < (int)sizeof(led))
+            snprintf(led + n, sizeof(led) - n, "\x12" "AGORA %d\xC2\xB0 \x15\x07 \x13" "MAX %d\xC2\xB0 MIN %d\xC2\xB0 \x15\x07 "
+                     "\x14" "CHUVA %d%% \x15\x07 ", c->temp, c->tmax, c->tmin, c->rain);
         away_t a = {.time = c->time, .date = c->date, .bat = c->bat, .chg = c->chg, .pending = -1, .sd = true,
-                    .status = wx, .shift = c->shift, .sky = &c->sky};
+                    .status = "", .shift = c->shift, .sky = &c->sky, .led = led[0] ? led : c->date};
         anim_away_draw(buf, w, h, stride, t, &a);
         return;
     }
     if (!lo_ensure()) return;
     B = s_lo; BW = LO; BH = LO; BS = LO;
-    if (face == 0 && c->scene) {   // paisagem: a cena do dashd, a chuva/neve e o cão
+    if (face == 0 && c->scene) {   // paisagem: a cena do dashd (terra), o céu e o lago animados, a chuva/neve e o cão
         const bgimg_t *sc = c->scene;
         uint32_t pal[256];
         bool key[256], keyed = false;   // céu na cor-chave (magenta): o cubo desenha-o animado por trás
@@ -2069,8 +2205,12 @@ void anim_clock_draw(int face, uint32_t *buf, int w, int h, int stride, float t,
             keyed |= key[i];
             pal[i] = 0xFF000000u | v;
         }
-        if (keyed) sky_layer(t, &c->sky, LO - 22, false, NULL, NULL);   // o lago da paisagem começa em LO-22
-        for (int y = 0; y < LO; y++)
+        // com hz o lago começa aí (a proporção céu, terra e água da face aurora) e é o cubo que o desenha: o
+        // reflexo do céu, das nuvens e do sol de agora, a ondular (a água da cena do dashd é estática)
+        int hz = c->hz > 40 && c->hz < LO - 8 ? c->hz : 0;
+        if (keyed) sky_layer(t, &c->sky, hz ? hz : LO - 22, false, NULL, NULL);
+        int ymax = hz ? hz : LO;
+        for (int y = 0; y < ymax; y++)
             for (int x = 0; x < LO; x++) {
                 if (x >= sc->w || y >= sc->h) {
                     s_lo[y * LO + x] = 0xFF101830;
@@ -2079,28 +2219,34 @@ void anim_clock_draw(int face, uint32_t *buf, int w, int h, int stride, float t,
                 uint8_t ix = bg_px(sc, x, y);
                 if (!key[ix]) s_lo[y * LO + x] = pal[ix];
             }
+        if (hz) lake(hz, t);
         if (c->pet >= 0) pet_draw(c, t);
         particles(c->anim, c->night, t);
     } else if (face == 0) {   // a cena ainda não chegou
         fill(0x101830);
-    } else {   // aurora: a cena composta para o quadrado, com o céu de agora (dia, crepúsculo, noite, nuvens)
-        about_aurora(t, &c->sky);
-        particles(c->anim, c->night, t);
+    } else {   // aurora: sempre de noite, com a aurora boreal alta (a hora e o tempo ficam em baixo, sobre o lago)
+        sky_t k = {.ok = true, .l = 0, .g = 0, .cf = 0, .sun = -1, .moon = c->sky.ok ? c->sky.moon : -1,
+                   .ph = c->sky.ok ? c->sky.ph : 50};
+        s_aur_top = 6;
+        s_aur_h = 1.7f;
+        about_aurora(t, &k);
+        s_aur_top = 52;
+        s_aur_h = 1;
     }
     // scrim atrás da hora e da previsão (nuvens e céu claro não as escondem)
     int dx = (c->shift % 3 - 1) * 4, dy = (c->shift / 3 - 1) * 4;   // desloca-se um pouco a cada minuto (AMOLED)
-    int tsc = face == 0 ? 7 : 8, ttw = pfont_width(c->time, tsc) + 4 * tsc;
-    int tx = face == 0 ? 28 + dx : w / 2 - ttw / 2, ty = face == 0 ? 26 + dy : 30 + dy;
-    scrim_lo(tx - 6, ty - 6, ttw + 12, 7 * tsc + tsc + 2 + 16 + 12, 100);
+    const int tsc = 7, ttw = pfont_width(c->time, tsc) + 4 * tsc, tbh = 7 * tsc + tsc + 2 + 16;
+    int tx = 28 + dx, ty = face == 0 ? 26 + dy : h - 24 - tbh + dy;
+    scrim_lo(tx - 6, ty - 6, ttw + 12, tbh + 12, face == 0 ? 100 : 120);
     if (c->has_wx) {
         int wy = face == 0 ? 30 : h - 82;
-        scrim_lo(w - 30 - 200, wy - 6, 206, 66, 100);
+        scrim_lo(w - 30 - 200, wy - 6, 206, 66, face == 0 ? 100 : 120);
     }
     up2(buf, w, h, stride);
     B = buf; BW = w; BH = h; BS = stride;
-    if (face == 0) time_block(28 + dx, 26 + dy, 7, t, c, 0xFFFFFF, 0x6A7488, 0x0E1020);
-    else time_block(-1, 30 + dy, 8, t, c, 0xEFFFF8, 0x2E6A60, 0x07161C);
-    wx_block(c, face == 0 ? 0x0E1020 : 0x07161C, face == 0);   // na paisagem, em cima (em baixo está a casa)
+    if (face == 0) time_block(tx, ty, tsc, t, c, 0xFFFFFF, 0x6A7488, 0x0E1020);
+    else time_block(tx, ty, tsc, t, c, 0xEFFFF8, 0x2E6A60, 0x07161C);
+    wx_block(c, face == 0 ? 0x0E1020 : 0x07161C, face == 0);   // paisagem: em cima (em baixo está a casa); aurora: em baixo
 }
 
 // ------------------------------------------------------------------------------------------ Pomodoro

@@ -19,6 +19,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mdns.h"
+#include "audio.h"
 #include "relay.h"
 #include "ui.h"   // mem_mark
 #include "nvs.h"
@@ -287,7 +288,27 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupSetBits(s_ev, BIT_WS_DOWN);
         break;
     case WEBSOCKET_EVENT_DATA:
-        // 0x1 texto (0x0 continuação); 0x2 binário fica para imagens/áudio (ainda não usado)
+        // 0x2 binário: "A" + PCM do rádio (vai direto para a fila de áudio, sem passar pela fila de mensagens)
+        if (d->op_code == 0x2 && d->payload_len > 1) {
+            static uint8_t *bin;
+            static size_t bin_cap;
+            size_t total = d->payload_len;
+            if (d->payload_offset == 0 && d->data_len >= (int)total) {
+                if (d->data_ptr[0] == 'A') audio_stream_push((const uint8_t *)d->data_ptr + 1, total - 1);
+                break;
+            }
+            if (d->payload_offset == 0 && total > bin_cap) {
+                heap_caps_free(bin);
+                bin = heap_caps_malloc(total, MALLOC_CAP_SPIRAM);
+                bin_cap = bin ? total : 0;
+            }
+            if (bin && d->payload_offset + d->data_len <= (int)bin_cap) {
+                memcpy(bin + d->payload_offset, d->data_ptr, d->data_len);
+                if (d->payload_offset + d->data_len >= (int)total && bin[0] == 'A') audio_stream_push(bin + 1, total - 1);
+            }
+            break;
+        }
+        // 0x1 texto (0x0 continuação)
         if ((d->op_code == 0x1 || d->op_code == 0x0) && d->payload_len > 0) {
             size_t total = d->payload_len;
             if (d->payload_offset == 0 && d->data_len >= (int)total) {
@@ -669,6 +690,15 @@ bool net_handle_cfg(const cJSON *msg, link_via_t via)
                     break;
                 }
             }
+        } else if (cJSON_IsTrue(cJSON_GetObjectItem(msg, "now"))) {   // "now": guarda e liga já a esta rede
+            bool ok = net_wifi_add(ssid, pass);
+            reply_cfg(via, ok, ok ? NULL : "ssid/pass inválidos");
+            if (ok && s_info.state == NET_ONLINE) {   // ligado: troca de rede (se falhar, volta a uma das guardadas)
+                esp_wifi_disconnect();
+                xEventGroupClearBits(s_ev, BIT_GOT_IP);
+                xEventGroupSetBits(s_ev, BIT_CFG);
+            }
+            return true;
         } else if (nets_put(ssid, pass)) {
             reply_cfg(via, true, NULL);
             if (via == LINK_USB || s_info.state != NET_ONLINE) xEventGroupSetBits(s_ev, BIT_CFG);

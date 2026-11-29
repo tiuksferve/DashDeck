@@ -42,9 +42,10 @@ dim = 60             # escurece após N s sem toques (AMOLED: evita marcas); 0 =
 off = 300            # apaga após N s; um toque, um botão ou agitar o cubo acorda
 # Box "uConsole" na tela inicial do cubo: estas boxes (do menu e do dock) passam para dentro dela, que mostra
 # o resumo do Sistema (temperatura e RAM). O DashDeck (C6) não muda.
-uconsole = ["shares", "apps", "services", "system", "shot", "console", "lock"]
+uconsole = ["shares", "apps", "services", "system", "sdr", "shot", "console", "lock"]
 # Ordem das boxes na tela inicial do cubo (ids; as que faltarem ficam no fim, pela ordem do menu). O C6 não muda.
-order = ["aio", "config", "net", "uconsole", "mesh", "gps", "adsb", "ais", "sonde", "sdr", "camera", "stocks", "relogio"]
+order = ["aio", "config", "net", "uconsole", "mesh", "radio", "gps", "adsb", "ais", "sonde", "camera", "stocks", "relogio",
+         "varanda", "snn", "notif"]
 
 # Botões do DashDeck³: <botão>_<gesto> = ação
 #   botões: boot (BOOT), user (IO18), pwr (PWR, pelo AXP2101; o toque longo de vários segundos desliga)
@@ -221,6 +222,50 @@ type = "provider"
 provider = "sdr"
 # Monitor do RTL-SDR: alimentação na AIO, dongle, quem o usa, frequência, há quanto tempo e o histórico.
 # "Libertar SDR" pára o serviço (ou fecha o programa) que o tem aberto.
+
+[[menu]]
+id = "varanda"
+label = "Varanda"
+img = "romeu.png"                  # o Romeu sentado (host/icons)
+color = "#67EA94"
+type = "varanda"
+devices = ["deck3"]
+# Varanda do Romeu no cubo. Barra de rodapé: ✕ fecha; ADS-B, AIS e Sondas ligam esse receptor (o SDR é um só) e a
+# varanda mostra o mais perto de casa com uma pequena info; o receptor desliga-se ao fechar a varanda.
+
+[[menu]]
+id = "snn"
+label = "SNN"
+img = "snn.png"                    # pontos coloridos ligados (host/icons)
+color = "#C9F56B"
+type = "snn"
+devices = ["deck3"]
+# Rede de neurónios de impulsos (LIF + STDP) a correr no próprio cubo: pontos coloridos que brilham ao disparar,
+# ligações pelo peso aprendido e impulsos a percorrê-las. Páginas: Rede, Dados (pesos, sincronia, processamento
+# medido, impulsos) e Ajustes. Toque estimula; palmas ensinam um ritmo; sacudir espalha os pontos por igual.
+
+[[menu]]
+id = "radio"
+label = "Rádio"
+img = "radio.png"                  # rádio antigo em pixel art (host/icons)
+color = "#FFB000"
+type = "radio"
+devices = ["deck3"]
+# FM pelo RTL-SDR do uConsole (host/radiod.py, que arranca o rtl_tcp), ouvido na coluna do cubo. Rádios de Lisboa;
+# o varrimento da banda (na 1.ª abertura e a cada 7 dias) diz quais se ouvem. Arrastar a régua sintoniza à mão.
+
+[[menu]]
+id = "notif"
+label = "Notificações"
+icon = "bell"
+img = "emoji:🔔"
+color = "#FFB23E"
+type = "provider"
+provider = "notifications"
+devices = ["deck3"]
+# Todas as mensagens que o sistema emite (avisos, mensagens diretas do MeshDeck, squawks, alarmes, bateria do cubo),
+# da mais recente para a mais antiga; um toque mostra os detalhes. Selo vermelho = não lidas. Histórico em
+# ~/.local/state/dashd/notificacoes.jsonl (as últimas 300).
 
 [[menu]]
 id = "camera"

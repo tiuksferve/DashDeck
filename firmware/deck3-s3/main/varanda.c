@@ -207,7 +207,12 @@ static struct {
     int palt, pdist;            // m, 0,1 km
     char boat[24];
     int bdist;                  // 0,1 milha
-    bool fresh_plane, fresh_boat;
+    char sonde[16];
+    int salt, sdist;            // m, 0,1 km
+    bool has_t;                 // temperatura do tempo (junto ao relógio)
+    int temp, tmax, tmin;
+    int icon;                   // ícone do tempo: 0 limpo, 1 nuvens, 2 chuva, 3 trovoada, 4 neve
+    bool fresh_plane, fresh_boat, fresh_sonde;
     int force;                  // testes: modo forçado (-1 = pela hora)
 } s_data = {.sr = 7 * 60, .ss = 18 * 60 + 30, .force = -1};
 
@@ -218,25 +223,52 @@ void varanda_event_json(const cJSON *msg)
     const cJSON *sun = cJSON_GetObjectItem(msg, "sun");
     const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItem(msg, "planes"), 0);
     const cJSON *bt = cJSON_GetArrayItem(cJSON_GetObjectItem(msg, "boats"), 0);
+    const cJSON *sd = cJSON_GetArrayItem(cJSON_GetObjectItem(msg, "sondes"), 0);
+    // lista vazia: deixou de haver (o dashd envia sempre as três listas)
+    bool no_p = cJSON_IsArray(cJSON_GetObjectItem(msg, "planes")) && !p;
+    bool no_b = cJSON_IsArray(cJSON_GetObjectItem(msg, "boats")) && !bt;
+    bool no_s = cJSON_IsArray(cJSON_GetObjectItem(msg, "sondes")) && !sd;
     taskENTER_CRITICAL(&s_mux);
     if (fm) s_data.force = !strcmp(fm, "day") ? M_DAY : !strcmp(fm, "dusk") ? M_DUSK : !strcmp(fm, "night") ? M_NIGHT : !strcmp(fm, "storm") ? M_STORM : -1;
     if (wx) s_data.wx = !strcmp(wx, "rain") ? 1 : !strcmp(wx, "storm") ? 2 : !strcmp(wx, "snow") ? 3 : 0;
+    const cJSON *ji = cJSON_GetObjectItem(msg, "icon");
+    if (cJSON_IsNumber(ji)) s_data.icon = ji->valueint;
+    const cJSON *jt = cJSON_GetObjectItem(msg, "temp");
+    if (cJSON_IsNumber(jt)) {
+        s_data.has_t = true;
+        s_data.temp = jt->valueint;
+        s_data.tmax = cJSON_GetObjectItem(msg, "tmax") ? cJSON_GetObjectItem(msg, "tmax")->valueint : jt->valueint;
+        s_data.tmin = cJSON_GetObjectItem(msg, "tmin") ? cJSON_GetObjectItem(msg, "tmin")->valueint : jt->valueint;
+    }
     if (cJSON_GetArraySize(sun) == 2) {
         s_data.sr = cJSON_GetArrayItem(sun, 0)->valueint;
         s_data.ss = cJSON_GetArrayItem(sun, 1)->valueint;
     }
     const char *pid = cJSON_GetStringValue(cJSON_GetObjectItem(p, "id"));
-    if (pid && strcmp(pid, s_data.plane)) {
+    if (pid) {   // os valores atualizam-se sempre; um avião novo passa já
+        if (strcmp(pid, s_data.plane)) s_data.fresh_plane = true;
         strlcpy(s_data.plane, pid, sizeof(s_data.plane));
         s_data.palt = cJSON_GetObjectItem(p, "alt") ? cJSON_GetObjectItem(p, "alt")->valueint : 0;
         s_data.pdist = (int)(cJSON_GetNumberValue(cJSON_GetObjectItem(p, "dist")) * 10);
-        s_data.fresh_plane = true;
+    } else if (no_p) {
+        s_data.plane[0] = '\0';
     }
     const char *bn = cJSON_GetStringValue(cJSON_GetObjectItem(bt, "name"));
-    if (bn && strcmp(bn, s_data.boat)) {
+    if (bn) {
+        if (strcmp(bn, s_data.boat)) s_data.fresh_boat = true;
         strlcpy(s_data.boat, bn, sizeof(s_data.boat));
         s_data.bdist = (int)(cJSON_GetNumberValue(cJSON_GetObjectItem(bt, "dist")) * 10);
-        s_data.fresh_boat = true;
+    } else if (no_b) {
+        s_data.boat[0] = '\0';
+    }
+    const char *sn = cJSON_GetStringValue(cJSON_GetObjectItem(sd, "id"));
+    if (sn) {
+        if (strcmp(sn, s_data.sonde)) s_data.fresh_sonde = true;
+        strlcpy(s_data.sonde, sn, sizeof(s_data.sonde));
+        s_data.salt = cJSON_GetObjectItem(sd, "alt") ? cJSON_GetObjectItem(sd, "alt")->valueint : 0;
+        s_data.sdist = (int)(cJSON_GetNumberValue(cJSON_GetObjectItem(sd, "dist")) * 10);
+    } else if (no_s) {
+        s_data.sonde[0] = '\0';
     }
     taskEXIT_CRITICAL(&s_mux);
 }
@@ -270,7 +302,10 @@ static struct {
 
 static struct {
     float plane_t, boat_t, pigeon_t, msg_until, bar_until, light_t;
-    bool plane_on, boat_on, pigeon_on, env_on, env_fetch;
+    bool plane_on, boat_on, pigeon_on, env_on, env_fetch, sonde_on;
+    float sonde_t, sx, sy;
+    char sonde_lbl[48];
+    float pk_base, spike_t;
     float env_fetch_t;
     char plane_lbl[32], boat_lbl[64], dm_from[24], dm_text[100];
     float px, py, bx;
@@ -415,46 +450,68 @@ static void handle_events(int night)
             break;
         }
     }
-    // dados do dashd: avião e barco novos (copiados sob o trinco, formatados fora dele)
-    bool np = false, nb = false;
-    char pid[16], bname[24], lbl[64];
-    int palt = 0, bdist = 0;
+    // dados do dashd: avião, barco e sonda (copiados sob o trinco, formatados fora dele). Um novo passa já; o mesmo
+    // volta a passar a cada REPEAT_S enquanto existir. As etiquetas vêem-se sempre (de noite e com o Romeu a dormir).
+    enum { REPEAT_S = 90 };
+    char pid[16], bname[24], sid[16];
+    int palt, pdist, bdist, salt, sdist;
+    bool fp, fb, fs;
     taskENTER_CRITICAL(&s_mux);
-    if (s_data.fresh_plane) { np = true; s_data.fresh_plane = false; memcpy(pid, s_data.plane, sizeof(pid)); palt = s_data.palt; }
-    if (s_data.fresh_boat) { nb = true; s_data.fresh_boat = false; memcpy(bname, s_data.boat, sizeof(bname)); bdist = s_data.bdist; }
+    memcpy(pid, s_data.plane, sizeof(pid));
+    memcpy(bname, s_data.boat, sizeof(bname));
+    memcpy(sid, s_data.sonde, sizeof(sid));
+    palt = s_data.palt, pdist = s_data.pdist, bdist = s_data.bdist, salt = s_data.salt, sdist = s_data.sdist;
+    fp = s_data.fresh_plane, fb = s_data.fresh_boat, fs = s_data.fresh_sonde;
+    s_data.fresh_plane = s_data.fresh_boat = s_data.fresh_sonde = false;
     taskEXIT_CRITICAL(&s_mux);
-    if (np) snprintf(E.plane_lbl, sizeof(E.plane_lbl), "%.15s %d M", pid, palt);
-    if (nb) snprintf(lbl, sizeof(lbl), "%.23s %d,%d MI", bname, bdist / 10, bdist % 10);
-    if (np && !E.plane_on) {
+    static float last_p = -1000, last_b = -1000, last_s = -1000;
+    if (pid[0]) snprintf(E.plane_lbl, sizeof(E.plane_lbl), "%.10s %dM %d,%dKM", pid, palt, pdist / 10, pdist % 10);
+    if (bname[0]) snprintf(E.boat_lbl, sizeof(E.boat_lbl), "%.20s %d,%dMI", bname, bdist / 10, bdist % 10);
+    if (sid[0]) snprintf(E.sonde_lbl, sizeof(E.sonde_lbl), "%.10s %dM %d,%dKM", sid, salt, sdist / 10, sdist % 10);
+    if (pid[0] && !E.plane_on && (fp || s_t - last_p > REPEAT_S)) {
         E.plane_on = true;
-        E.plane_t = s_t;
+        E.plane_t = last_p = s_t;
         if (!asleep() && R.npath == 0 && R.spot != S_RAIL) act(P_UP, 6);
     }
-    if (nb && !E.boat_on) {
+    if (bname[0] && !E.boat_on && (fb || s_t - last_b > REPEAT_S)) {
         E.boat_on = true;
-        E.boat_t = s_t;
-        strlcpy(E.boat_lbl, lbl, sizeof(E.boat_lbl));
+        E.boat_t = last_b = s_t;
         if (!asleep() && !night) { go_to(S_RAIL, 0); R.hold_until = s_t + 16; }
+    }
+    if (sid[0] && !E.sonde_on && (fs || s_t - last_s > REPEAT_S)) {
+        E.sonde_on = true;
+        E.sonde_t = last_s = s_t;
+        if (!asleep() && R.npath == 0 && R.spot != S_RAIL) act(P_UP, 6);
     }
 }
 
-// microfone: palmas (dois picos curtos) e barulho alto (mais de 1,2 s acima do fundo)
+// microfone: palmas (dois picos curtos e fortes em menos de 0,9 s, pelo pico de cada janela) e barulho alto (mais de
+// 1,2 s com o nível médio bem acima do fundo)
 static void mic_step(float dt)
 {
-    float db = audio_mic_db();
+    float db = audio_mic_db(), pk = audio_mic_peak_db();
     if (db <= -119) return;
     if (E.mic_base == 0) E.mic_base = db;
-    float over = db - E.mic_base;
+    if (E.pk_base == 0) E.pk_base = pk;
+    float over = db - E.mic_base, pover = pk - E.pk_base;
     if (over < 6) E.mic_base += (db - E.mic_base) * fminf(1, dt * 0.3f);
-    if (over > 18) {
+    if (pover < 8) E.pk_base += (pk - E.pk_base) * fminf(1, dt * 0.3f);
+    // barulho contínuo
+    if (over > 15) {
         if (E.loud_since == 0) E.loud_since = s_t;
         if (s_t - E.loud_since > 1.2f) { varanda_event(VEV_NOISE, 0, 0, NULL, NULL); E.loud_since = s_t + 6; }
-    } else {
-        if (E.loud_since > 0 && E.loud_since <= s_t && s_t - E.loud_since < 0.35f) {   // pico curto
-            if (s_t - E.clap_t < 0.8f) { varanda_event(VEV_CLAP, 0, 0, NULL, NULL); E.clap_t = 0; }
+    } else if (E.loud_since <= s_t) {
+        E.loud_since = 0;
+    }
+    // palmas: pico forte que acaba depressa
+    if (pover > 20) {
+        if (E.spike_t == 0) E.spike_t = s_t;
+    } else if (E.spike_t > 0 && pover < 10) {
+        if (s_t - E.spike_t < 0.3f) {
+            if (E.clap_t > 0 && s_t - E.clap_t < 0.9f) { varanda_event(VEV_CLAP, 0, 0, NULL, NULL); E.clap_t = 0; }
             else E.clap_t = s_t;
         }
-        if (E.loud_since <= s_t) E.loud_since = 0;
+        E.spike_t = 0;
     }
 }
 
@@ -509,8 +566,9 @@ static void step(float dt, int night)
     // inclinar o cubo: escorrega devagar no deck
     imu_info_t im;
     imu_get(&im);
-    if (im.ok && R.npath == 0 && (R.spot == S_DECK || R.spot == S_LIE) && fabsf(im.ay) > 3.0f) {
-        R.x += (im.ay > 0 ? -1 : 1) * (fabsf(im.ay) - 3.0f) * 6 * dt;
+    // o cubo está em pé (a varanda é uma box): inclinar para os lados mexe no eixo X (direita = ax negativo)
+    if (im.ok && R.npath == 0 && (R.spot == S_DECK || R.spot == S_LIE) && fabsf(im.ax) > 3.0f) {
+        R.x += (im.ax < 0 ? 1 : -1) * (fabsf(im.ax) - 3.0f) * 6 * dt;
         R.x = fmaxf(160, fminf(330, R.x));
     }
     // passeios quando não há nada a acontecer
@@ -643,7 +701,7 @@ static void draw_outside(float t, int night)
         float k = (t - E.plane_t) / 11;
         if (k > 1) E.plane_on = false;
         else {
-            int x = (int)(-30 + k * 540), y = (int)(96 - k * 20);
+            int x = (int)(-30 + k * 540), y = (int)(VAR_TOP + 98 - k * 20);   // abaixo do balão (etiquetas sem se tapar)
             E.px = x;
             E.py = y;
             if (night) {
@@ -656,6 +714,24 @@ static void draw_outside(float t, int night)
                 orect(x + 4, y + 12, 20, 2, rgb565(184, 196, 216));
                 orect(x + 44, y + 4, 2, 2, rgb565(255, 84, 112));
             }
+        }
+    }
+    // balão de sonda: atravessa devagar o céu alto, a baloiçar (de noite pálido, com a luz a piscar)
+    if (E.sonde_on) {
+        float k = (t - E.sonde_t) / 40;
+        if (k > 1) E.sonde_on = false;
+        else {
+            int x = (int)(-30 + k * 520), y = (int)(VAR_TOP + 40 + 5 * sinf(t * 1.3f));
+            E.sx = x;
+            E.sy = y;
+            uint16_t body = night ? rgb565(150, 156, 172) : rgb565(246, 248, 252);
+            uint16_t shade = night ? rgb565(110, 116, 132) : rgb565(206, 214, 226);
+            for (int dy = -10; dy <= 10; dy += 2)
+                for (int dx = -10; dx <= 10; dx += 2)
+                    if (dx * dx + dy * dy * 1.2f <= 100) orect(x + dx, y + dy, 2, 2, dx > 3 ? shade : body);
+            for (int i = 0; i < 6; i++) orect(x + (i % 2), y + 10 + i * 2, 1, 2, rgb565(200, 206, 220));   // fio
+            orect(x - 2, y + 22, 5, 4, night ? rgb565(90, 96, 110) : rgb565(214, 120, 64));               // carga
+            if (night && (int)(t * 2) % 2) orect(x, y + 26, 2, 2, rgb565(255, 84, 112));
         }
     }
     // barco (AIS)
@@ -813,17 +889,71 @@ static void draw_overlay(float t, int night)
     if (tm.tm_year > 120) {   // longe dos cantos arredondados do ecrã, numa faixa escura translúcida
         char hm[8];
         snprintf(hm, sizeof(hm), "%02d:%02d", tm.tm_hour, tm.tm_min);
-        int tw = pfont_width(hm, 3), x0 = 34, y0 = 26;
-        for (int y = y0 - 8; y < y0 + 21 + 8; y++)
-            for (int x = x0 - 12; x < x0 + tw + 12; x++) {
+        // o tempo ao lado da hora: ícone, temperatura e máxima/mínima
+        char tt[12] = "", mm[16] = "";
+        int wx, has;
+        taskENTER_CRITICAL(&s_mux);
+        has = s_data.has_t, wx = s_data.icon;
+        if (has) {
+            snprintf(tt, sizeof(tt), "%d\xC2\xB0", s_data.temp);
+            snprintf(mm, sizeof(mm), "%d/%d", s_data.tmax, s_data.tmin);
+        }
+        taskEXIT_CRITICAL(&s_mux);
+        // tudo num bloco pequeno no canto superior esquerdo (por cima do poste, longe do céu e do mar onde
+        // passam nuvens, aviões e barcos): hora, por baixo o ícone com a temperatura e a máxima/mínima
+        int x0 = 16, y0 = VAR_TOP + 14, lh = 14 + 6;
+        int bw = pfont_width(hm, 2);
+        if (has) {
+            int w2 = 20 + 6 + pfont_width(tt, 2);
+            if (w2 > bw) bw = w2;
+            if (pfont_width(mm, 2) > bw) bw = pfont_width(mm, 2);
+        }
+        int bh = has ? 3 * lh - 6 : 14;
+        for (int y = y0 - 7; y < y0 + bh + 7; y++)
+            for (int x = x0 - 8; x < x0 + bw + 8; x++) {
                 uint16_t c = B[y * W + x];
                 B[y * W + x] = (c >> 2) & 0x39E7;   // 25% do fundo
             }
-        label(hm, x0, y0, 3, 0xFFFFFF);
+        label(hm, x0, y0, 2, 0xFFFFFF);
+        if (has) {
+            int ix = x0, iy = y0 + lh - 1;   // ícone 10x8 células de 2 px (20x16)
+            static const char *CLOUD[6] = {"...XX.....", "..XXXX.XX.", ".XXXXXXXXX", "XXXXXXXXXX", "XXXXXXXXXX",
+                                           ".XXXXXXXX."};
+            static const char *SUN[8] = {"...XXXX...", "..XXXXXX..", ".XXXXXXXX.", ".XXXXXXXX.", ".XXXXXXXX.",
+                                         ".XXXXXXXX.", "..XXXXXX..", "...XXXX..."};
+            static const char *MOON[8] = {"...XXX....", "..XXX.....", ".XXX......", ".XXX......", ".XXX......",
+                                          ".XXXX....X", "..XXXXXXX.", "...XXXXX.."};
+            const int Q = 2;
+            if (wx == 0) {
+                const char **pat = night ? MOON : SUN;
+                uint16_t c = night ? rgb565(246, 220, 132) : rgb565(255, 210, 63);
+                for (int r = 0; r < 8; r++)
+                    for (int q = 0; q < 10; q++)
+                        if (pat[r][q] == 'X') prect(ix + q * Q, iy + r * Q, Q, Q, c);
+            } else {
+                uint16_t cl = wx >= 2 ? rgb565(170, 180, 200) : rgb565(232, 236, 244), cs = wx >= 2 ? rgb565(120, 130, 150) : rgb565(170, 180, 198);
+                for (int r = 0; r < 6; r++)
+                    for (int q = 0; q < 10; q++)
+                        if (CLOUD[r][q] == 'X') prect(ix + q * Q, iy + r * Q, Q, Q, r >= 4 ? cs : cl);
+                if (wx == 2 || wx == 3)   // gotas
+                    for (int k = 0; k < 3; k++) prect(ix + (2 + k * 3) * Q, iy + (6 + (k % 2)) * Q, Q - 1, Q + 1, rgb565(90, 170, 255));
+                if (wx == 3) {            // raio
+                    prect(ix + 5 * Q, iy + 5 * Q, Q, Q, rgb565(255, 225, 77));
+                    prect(ix + 4 * Q, iy + 6 * Q, Q, Q, rgb565(255, 225, 77));
+                    prect(ix + 5 * Q, iy + 7 * Q, Q, Q, rgb565(255, 225, 77));
+                }
+                if (wx == 4)              // flocos
+                    for (int k = 0; k < 3; k++) prect(ix + (2 + k * 3) * Q, iy + (6 + (k % 2)) * Q, Q, Q, 0xFFFF);
+            }
+            label(tt, ix + 10 * Q + 6, y0 + lh, 2, 0xFFFFFF);
+            label(mm, x0, y0 + 2 * lh, 2, 0xA8D8FF);
+        }
     }
-    if (E.plane_on && !night && R.act == P_UP) label(E.plane_lbl, (int)fmaxf(8, fminf(380, E.px - 20)), (int)E.py + 24, 1, 0xFFFFFF);
-    if (E.boat_on && R.spot == S_RAIL && R.npath == 0 && E.bx > -40 && E.bx < 440)
-        label(E.boat_lbl, (int)fmaxf(8, fminf(340, E.bx - 10)), 214, 1, 0xFFFFFF);
+    // pequena info de quem passa: sempre (de dia e de noite, com o Romeu acordado ou a dormir)
+    if (E.plane_on) label(E.plane_lbl, (int)fmaxf(6, fminf(W - 6 - pfont_width(E.plane_lbl, 2), E.px - 20)), (int)E.py + 22, 2, 0xFFFFFF);
+    if (E.sonde_on) label(E.sonde_lbl, (int)fmaxf(6, fminf(W - 6 - pfont_width(E.sonde_lbl, 2), E.sx - 30)), (int)E.sy + 32, 2, 0xFFE8A0);
+    if (E.boat_on && E.bx > -60 && E.bx < 470)
+        label(E.boat_lbl, (int)fmaxf(6, fminf(W - 6 - pfont_width(E.boat_lbl, 2), E.bx - 10)), 214, 2, 0xFFFFFF);
     if (E.msg_until > t) {
         text_box(30, 150, 420, 110, tint565(rgb565(14, 26, 18)), rgb565(46, 160, 67));
         char hd[40];

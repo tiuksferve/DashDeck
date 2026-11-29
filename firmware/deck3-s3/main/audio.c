@@ -40,35 +40,119 @@ void audio_tone(int freq, int ms, int vol)
     xQueueSend(s_tones, &t, 0);
 }
 
+// ---- áudio em contínuo (rádio): PCM 16 bits mono a 16 kHz que chega pelo WebSocket. Fila circular na PSRAM com um
+// só produtor (tarefa do WebSocket) e um só consumidor (tarefa de saída). Começa a tocar com 300 ms na fila; se a
+// fila passar de 800 ms (o relógio do SDR é um pouco mais rápido que o do I2S), salta para os 300 ms.
+#define SR_CAP (RATE * 2)
+static int16_t *s_sr;
+static volatile uint32_t s_sr_w, s_sr_r;
+static volatile bool s_sr_on;
+static volatile uint32_t s_sr_bytes, s_sr_under;   // estatística (kB/s, falhas)
+
+void audio_stream(bool on)
+{
+    if (on && !s_sr) s_sr = heap_caps_calloc(SR_CAP, sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    if (on && !s_sr) return;
+    s_sr_r = s_sr_w;
+    s_sr_on = on;
+}
+
+void audio_stream_push(const uint8_t *pcm, size_t len)
+{
+    if (!s_sr_on || !s_sr) return;
+    int n = (int)(len / 2);
+    uint32_t w = s_sr_w;
+    if (w - s_sr_r + n > SR_CAP) return;   // cheia: deita fora (não devia acontecer)
+    for (int i = 0; i < n; i++) s_sr[(w + i) % SR_CAP] = (int16_t)(pcm[i * 2] | pcm[i * 2 + 1] << 8);
+    __atomic_store_n(&s_sr_w, w + n, __ATOMIC_RELEASE);
+    s_sr_bytes += len;
+}
+
+int audio_stream_ms(void)
+{
+    return s_sr_on ? (int)((s_sr_w - s_sr_r) * 1000 / RATE) : 0;
+}
+
+uint32_t audio_stream_bytes(void)   // bytes recebidos desde a última chamada
+{
+    uint32_t b = s_sr_bytes;
+    s_sr_bytes = 0;
+    return b;
+}
+
+static void play_tone(int16_t *buf, const tone_t *t, float *phase)
+{
+    esp_codec_dev_set_out_vol(s_spk, t->vol > 0 ? t->vol : s_vol);
+    int total = RATE * t->ms / 1000, done = 0, fade = RATE / 200;   // rampas de 5 ms: sem estalos
+    while (done < total) {
+        int n = total - done > FRAMES ? FRAMES : total - done;
+        for (int i = 0; i < n; i++) {
+            int k = done + i;
+            float env = 1.0f;
+            if (k < fade) env = (float)k / fade;
+            else if (total - k < fade) env = (float)(total - k) / fade;
+            int16_t v = 0;
+            if (t->freq > 0) {
+                v = (int16_t)(sinf(*phase) * 12000 * env);
+                *phase += 2 * (float)M_PI * t->freq / RATE;
+                if (*phase > 2 * (float)M_PI) *phase -= 2 * (float)M_PI;
+            }
+            buf[i * 2] = buf[i * 2 + 1] = v;
+        }
+        esp_codec_dev_write(s_spk, buf, n * CHANS * sizeof(int16_t));
+        done += n;
+    }
+    esp_codec_dev_set_out_vol(s_spk, s_vol);
+}
+
+// saída: os tons (avisos) têm prioridade; entre eles, o áudio em contínuo
 static void tone_task(void *arg)
 {
     int16_t *buf = heap_caps_malloc(FRAMES * CHANS * sizeof(int16_t), MALLOC_CAP_DEFAULT);
     tone_t t;
     float phase = 0;
+    bool play = false;
     while (true) {
-        if (xQueueReceive(s_tones, &t, portMAX_DELAY) != pdTRUE) continue;
-        esp_codec_dev_set_out_vol(s_spk, t.vol > 0 ? t.vol : s_vol);
-        int total = RATE * t.ms / 1000, done = 0, fade = RATE / 200;   // rampas de 5 ms: sem estalos
-        while (done < total) {
-            int n = total - done > FRAMES ? FRAMES : total - done;
-            for (int i = 0; i < n; i++) {
-                int k = done + i;
-                float env = 1.0f;
-                if (k < fade) env = (float)k / fade;
-                else if (total - k < fade) env = (float)(total - k) / fade;
-                int16_t s = 0;
-                if (t.freq > 0) {
-                    s = (int16_t)(sinf(phase) * 12000 * env);
-                    phase += 2 * (float)M_PI * t.freq / RATE;
-                    if (phase > 2 * (float)M_PI) phase -= 2 * (float)M_PI;
-                }
-                buf[i * 2] = buf[i * 2 + 1] = s;
-            }
-            esp_codec_dev_write(s_spk, buf, n * CHANS * sizeof(int16_t));
-            done += n;
+        if (xQueueReceive(s_tones, &t, s_sr_on ? 0 : pdMS_TO_TICKS(100)) == pdTRUE) {
+            play_tone(buf, &t, &phase);
+            continue;
         }
+        if (!s_sr_on) {
+            play = false;
+            continue;
+        }
+        uint32_t used = __atomic_load_n(&s_sr_w, __ATOMIC_ACQUIRE) - s_sr_r;
+        if (!play) {
+            if (used < RATE * 3 / 10) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
+            play = true;
+        }
+        if (used < FRAMES) {   // faltou: volta a encher antes de tocar
+            play = false;
+            s_sr_under++;
+            continue;
+        }
+        if (used > RATE * 8 / 10) s_sr_r += used - RATE * 3 / 10;
+        // o relógio do SDR e o do I2S não batem certo: com pouca fila estica (255 -> 256 amostras), com muita
+        // encolhe (257 -> 256); 0,4%, inaudível, e a fila fica à volta dos 300 ms sem falhas nem saltos
+        used = __atomic_load_n(&s_sr_w, __ATOMIC_ACQUIRE) - s_sr_r;
+        int take = used < RATE / 5 ? FRAMES - 1 : used > RATE * 9 / 20 ? FRAMES + 1 : FRAMES;
+        uint32_t r = s_sr_r;
+        for (int i = 0; i < FRAMES; i++) {
+            float pos = (float)i * (take - 1) / (FRAMES - 1);
+            int k = (int)pos;
+            float fr = pos - k;
+            int16_t a = s_sr[(r + k) % SR_CAP], b = s_sr[(r + k + 1) % SR_CAP];
+            buf[i * 2] = buf[i * 2 + 1] = (int16_t)(a + (b - a) * fr);
+        }
+        s_sr_r = r + take;
+        esp_codec_dev_write(s_spk, buf, FRAMES * CHANS * sizeof(int16_t));
     }
 }
+
+static volatile float s_peak_hold = -120;   // pico mais alto desde a última leitura (palmas)
 
 static void mic_task(void *arg)
 {
@@ -86,8 +170,8 @@ static void mic_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
         }
-        if (xTaskGetTickCount() - last < pdMS_TO_TICKS(1000 / abs(hz))) continue;
-        last = xTaskGetTickCount();
+        // todas as janelas contam (antes só uma a cada 1/hz s: palmas curtas caíam nos buracos); o pico mais alto
+        // fica guardado até ser lido (audio_mic_peak_db)
         double acc = 0;
         int peak = 0;
         for (int i = 0; i < n * CHANS; i++) {
@@ -97,6 +181,10 @@ static void mic_task(void *arg)
         }
         float rms = sqrtf(acc / (n * CHANS));
         s_mic_db = 20 * log10f(rms / 32768.0f + 1e-6f);
+        float pk = 20 * log10f(peak / 32768.0f + 1e-6f);
+        if (pk > s_peak_hold) s_peak_hold = pk;
+        if (xTaskGetTickCount() - last < pdMS_TO_TICKS(1000 / abs(hz))) continue;
+        last = xTaskGetTickCount();
         if (hz < 0) continue;
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "t", "mic");
@@ -116,6 +204,13 @@ void audio_mic_local(bool on)
 float audio_mic_db(void)
 {
     return s_mic_db;
+}
+
+float audio_mic_peak_db(void)
+{
+    float p = s_peak_hold;
+    s_peak_hold = -120;
+    return p;
 }
 
 void audio_init(void)
@@ -177,4 +272,11 @@ bool audio_handle(const cJSON *msg)
 int audio_get_vol(void)
 {
     return s_vol;
+}
+
+void audio_set_vol(int v)
+{
+    s_vol = v < 0 ? 0 : v > 100 ? 100 : v;
+    if (s_spk) esp_codec_dev_set_out_vol(s_spk, s_vol);
+    store_set("vol", s_vol);
 }

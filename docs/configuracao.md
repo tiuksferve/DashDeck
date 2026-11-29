@@ -36,7 +36,7 @@ Os avisos (mensagens do Meshtastic, squawks, alarme) vão para os dois.
 | `title` | `DashDeck³` | Título do menu principal do cubo |
 | `refresh`, `backlight` | `2.0`, `80` | Como no `[dashd]` (o cubo guarda o último brilho escolhido) |
 | `bl_levels` | `[0, 25, 50, 75, 100]` | Níveis do botão de brilho; 0 desliga o ecrã (um toque acorda no brilho anterior, sem abrir nada; o botão segue para o nível seguinte) |
-| `uconsole` | `["shares", "apps", "services", "system", "shot", "console", "lock"]` | Boxes (do menu e do dock) que passam para dentro de uma box "uConsole" na tela inicial do cubo, que mostra o resumo do Sistema (temperatura e RAM). `[]` deixa-as todas na tela inicial. O DashDeck (C6) não muda |
+| `uconsole` | `["shares", "apps", "services", "system", "sdr", "shot", "console", "lock"]` | Boxes (do menu e do dock) que passam para dentro de uma box "uConsole" na tela inicial do cubo, que mostra o resumo do Sistema (temperatura e RAM). `[]` deixa-as todas na tela inicial. O DashDeck (C6) não muda |
 | `order` | `["aio", "config", "net", "uconsole", "mesh", ...]` | Ordem das boxes na tela inicial do cubo (ids, incluindo `uconsole`); as que não estiverem na lista ficam no fim, pela ordem do menu. O DashDeck (C6) não muda |
 | `dim`, `off` | `60`, `300` | Segundos sem toques até escurecer e até apagar (AMOLED). Mudam-se também em Config › Ecrã e som |
 
@@ -315,3 +315,11 @@ escolhem-se no ecrã "Redes Wi-Fi" (toque no ecrã sem ligação). Em casa o rel
 diretamente ao dashd e, se estiver no relay, volta à ligação local assim que a encontra). Interruptor em
 Config › Wi-Fi › "Internet fora de casa (relay)": desligado, o dashd sai do broker e o cubo deixa de o usar. Precisa de `python3-paho-mqtt` e
 `python3-cryptography` (o `setup/install.sh` instala-os). Pelo relay, a câmara envia quadros leves (~2 por segundo).
+
+## Notificações (DashDeck³)
+
+A box Notificações (`provider = "notifications"`, só no cubo) lista todas as mensagens que o sistema emite: os avisos
+de cada tela, as mensagens diretas do MeshDeck, os squawks de emergência do ADS-B, os alarmes e a bateria fraca do
+cubo. Da mais recente para a mais antiga; um toque mostra os detalhes (quando, origem, tipo, nível, texto). O selo
+vermelho conta as não lidas desde a última vez que a box foi aberta. Histórico em
+`~/.local/state/dashd/notificacoes.jsonl` (as últimas 300); "Apagar todas" limpa-o.

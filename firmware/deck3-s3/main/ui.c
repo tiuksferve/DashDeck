@@ -38,6 +38,8 @@
 #include "sd.h"
 #include "store.h"
 #include "varanda.h"
+#include "snn.h"
+#include "radio.h"
 #include "src/misc/cache/instance/lv_image_cache.h"   // lv_image_cache_drop (emojis)
 #include "src/misc/lv_text_private.h"                // lv_text_get_encoded_length (contador do teclado)
 
@@ -91,6 +93,7 @@ struct fr {
 #define BOOT_W W
 #define BOOT_H (H - HDR_H)
 static lv_obj_t *s_boot_cv;
+static lv_obj_t *s_off_title, *s_off_sub, *s_off_btn, *s_off_ev, *s_boot_hint;   // ecrã "sem ligação"
 static fr_t s_boot_fr;
 static lv_timer_t *s_boot_tm;
 static int64_t s_boot_t0;
@@ -125,7 +128,9 @@ static lv_obj_t *s_notif, *s_notif_cv, *s_notif_band;
 static uint32_t *s_notif_buf;
 static lv_timer_t *s_notif_tm;
 static lv_obj_t *s_pomo;          // ecrã do Pomodoro (cubo girado para a direita)
-static lv_obj_t *s_var;           // varanda do Romeu (cubo girado para a esquerda)
+static lv_obj_t *s_var;           // varanda do Romeu (box da tela inicial)
+static lv_obj_t *s_snn;           // box SNN (rede de neurónios de impulsos)
+static lv_obj_t *s_radio;         // box Rádio (FM pelo SDR do uConsole)
 static bool s_var_want;           // o cubo está girado para a esquerda (abre quando houver imagens)
 static bool s_rot_test;           // aberto por mensagem de teste: o IMU em pé não o fecha
 static bool s_notif_local;       // alarme/temporizador do próprio cubo: o toque só cala, não vai ao host
@@ -320,7 +325,7 @@ static uint32_t s_pf_dn;    // desenhos de quadros (perf)
 static int64_t s_pf_draw;   // tempo total desses desenhos (us)
 static void screen_cover(void)
 {
-    bool want = s_about || s_pomo || s_var;
+    bool want = s_about || s_pomo || s_var || s_snn || s_radio;
     if (want && !s_blank) {
         s_blank = lv_obj_create(NULL);
         lv_obj_remove_style_all(s_blank);
@@ -988,12 +993,73 @@ static void boot_stop(void)
     fr_close(&s_boot_fr);
     if (s_boot_cv) lv_obj_delete(s_boot_cv);
     s_boot_cv = NULL;
+    s_off_title = s_off_sub = s_off_btn = s_off_ev = s_boot_hint = NULL;   // eram filhos do canvas
 }
 
 static void boot_draw_fn(fr_t *f, uint32_t *buf, int stride)
 {
-    if (f->a.boot.away) anim_away_draw(buf, f->w, f->h, stride, f->t, &f->a.boot.a);
+    if (f->a.boot.away) anim_offline_draw(buf, f->w, f->h, stride, f->t, f->a.boot.a.shift);   // "sem ligação"
     else anim_boot_draw(buf, stride, f->t, f->a.boot.prog, f->a.boot.st, f->a.boot.tilt);
+}
+
+// ---- "sem ligação" (substitui o relógio "fora de casa"): o que falta (Wi-Fi, redes guardadas, o uConsole), a rede
+// atual e o botão "Escolher rede Wi-Fi". Os eventos de fora de casa continuam a ser guardados no cartão.
+static void wifi_show(void);
+static void off_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    wifi_show();
+}
+
+static void offline_texts(int *state)
+{
+    net_info_t ni;
+    net_get_info(&ni);
+    char title[48], sub[128];
+    if (ni.state == NET_NO_CREDS) {
+        *state = 1;
+        snprintf(title, sizeof(title), "Sem redes Wi-Fi guardadas");
+        snprintf(sub, sizeof(sub), "Escolha uma rede para o cubo se ligar ao uConsole");
+    } else if (ni.state < NET_DISCOVERING || !ni.ip[0]) {
+        *state = 0;
+        snprintf(title, sizeof(title), "Sem Wi-Fi");
+        if (ni.state == NET_CONNECTING && ni.ssid[0]) snprintf(sub, sizeof(sub), "A ligar a %s...", ni.ssid);
+        else snprintf(sub, sizeof(sub), "Nenhuma rede guardada ao alcance. A procurar...");
+    } else {
+        *state = 2;
+        snprintf(title, sizeof(title), "O uConsole não responde");
+        snprintf(sub, sizeof(sub), "Ligado a %s. %s", ni.ssid,
+                 relay_usable() ? "Procurado em casa e pela Internet." : "Procurado em casa (relay desligado).");
+    }
+    if (!s_off_title) {
+        if (s_boot_hint) lv_obj_add_flag(s_boot_hint, LV_OBJ_FLAG_HIDDEN);
+        s_off_title = label(s_boot_cv, "", &deck_font_28, C_TEXT);
+        lv_obj_set_width(s_off_title, BOOT_W - 40);
+        lv_obj_set_style_text_align(s_off_title, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(s_off_title, LV_ALIGN_TOP_MID, 0, 226);
+        s_off_sub = label(s_boot_cv, "", &deck_font_20, C_SUB);
+        lv_obj_set_width(s_off_sub, BOOT_W - 60);
+        lv_label_set_long_mode(s_off_sub, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(s_off_sub, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(s_off_sub, LV_ALIGN_TOP_MID, 0, 266);
+        s_off_btn = box(s_boot_cv, C_ACCENT, 16);
+        lv_obj_set_size(s_off_btn, 300, 56);
+        lv_obj_align(s_off_btn, LV_ALIGN_BOTTOM_MID, 0, -44);
+        lv_obj_add_flag(s_off_btn, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(s_off_btn, lv_color_hex(0x2A8FC0), LV_STATE_PRESSED);
+        lv_obj_add_event_cb(s_off_btn, off_btn_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *bl = label(s_off_btn, LV_SYMBOL_WIFI "  Escolher rede Wi-Fi", &deck_font_20, 0x061018);
+        lv_obj_center(bl);
+        s_off_ev = label(s_boot_cv, "", &deck_font_16, 0x6A7488);
+        lv_obj_align(s_off_ev, LV_ALIGN_BOTTOM_MID, 0, -12);
+    }
+    if (strcmp(lv_label_get_text(s_off_title), title)) lv_label_set_text(s_off_title, title);
+    if (strcmp(lv_label_get_text(s_off_sub), sub)) lv_label_set_text(s_off_sub, sub);
+    int pend = sd_events_pending();
+    char ev[64] = "";
+    if (pend > 0) snprintf(ev, sizeof(ev), "%d evento%s guardado%s para enviar ao uConsole", pend, pend > 1 ? "s" : "",
+                           pend > 1 ? "s" : "");
+    if (strcmp(lv_label_get_text(s_off_ev), ev)) lv_label_set_text(s_off_ev, ev);
 }
 
 static void away_draw(float sec)
@@ -1016,14 +1082,16 @@ static void away_draw(float sec)
     if (ni.state == NET_ONLINE) snprintf(st, sizeof(st), "A AGUARDAR O UCONSOLE");
     else if (ni.state >= NET_DISCOVERING) snprintf(st, sizeof(st), "FORA DE CASA  WI-FI %s", ni.ssid);
     else snprintf(st, sizeof(st), "FORA DE CASA  %s", net_state_text(ni.state));
+    int state = 0;
+    offline_texts(&state);
     fr_t *f = &s_boot_fr;
-    if (!fr_step(f, sec, 0.2f)) return;
+    if (!fr_step(f, sec, 0.1f)) return;
     f->a.boot.away = true;
     strlcpy(f->a.boot.hm, hm, sizeof(f->a.boot.hm));
     strlcpy(f->a.boot.date, date, sizeof(f->a.boot.date));
     strlcpy(f->a.boot.st, st, sizeof(f->a.boot.st));
     f->a.boot.a = (away_t){.time = f->a.boot.hm, .date = f->a.boot.date, .bat = p.percent, .chg = p.charging,
-                           .pending = sd_events_pending(), .sd = sd_ok(), .status = f->a.boot.st, .shift = tm.tm_min % 9};
+                           .pending = sd_events_pending(), .sd = sd_ok(), .status = f->a.boot.st, .shift = state};
     fr_submit(f, sec);
 }
 
@@ -1040,7 +1108,7 @@ static void boot_anim(lv_timer_t *t)
         away_draw(sec);
         return;
     }
-    if (!s_boot_exit && sec > 30) {   // 30 s sem uConsole: passa ao relógio "fora de casa"
+    if (!s_boot_exit && sec > 15) {   // 15 s sem uConsole: passa ao ecrã "sem ligação"
         s_away = true;
         away_draw(sec);
         return;
@@ -1082,8 +1150,8 @@ static void boot_show_mode(bool away)
     lv_obj_set_pos(s_boot_cv, 0, HDR_H);
     lv_obj_add_flag(s_boot_cv, LV_OBJ_FLAG_CLICKABLE);   // um toque abre as redes Wi-Fi (sem o uConsole)
     lv_obj_add_event_cb(s_boot_cv, boot_tap_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *hint = label(s_boot_cv, "Toque para escolher a rede Wi-Fi", &deck_font_16, 0x6A7488);
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -10);
+    s_boot_hint = label(s_boot_cv, "Toque para escolher a rede Wi-Fi", &deck_font_16, 0x6A7488);
+    lv_obj_align(s_boot_hint, LV_ALIGN_BOTTOM_MID, 0, -10);
     s_boot_min = s_boot_first;
     s_boot_first = false;
     s_boot_exit = false;
@@ -1152,6 +1220,77 @@ static void mark_arrow(lv_obj_t *parent, bool up, uint32_t col)
     lv_obj_remove_flag(cv, LV_OBJ_FLAG_CLICKABLE);
 }
 
+// ---- texto que não cabe numa linha: corre da direita para a esquerda, com uma cópia logo atrás (como um letreiro,
+// mas com a fonte normal). A posição vem de um relógio global: as telas refazem-se a cada atualização e o texto não
+// volta ao princípio. Um só temporizador mexe todos; os que são apagados saem da lista (LV_EVENT_DELETE).
+#define MQ_MAX 32
+#define MQ_GAP 36       // espaço entre o fim do texto e a cópia (px)
+#define MQ_SPEED 32     // px/s
+static struct { lv_obj_t *l; int cycle; } s_mq[MQ_MAX];
+static lv_timer_t *s_mq_tm;
+
+static void mq_tick(lv_timer_t *tm)
+{
+    (void)tm;
+    // escurecido ou apagado: ninguém está a ler, pára (medido: o letreiro custava ~20% de cada núcleo a 25 Hz)
+    if (s_bl_state != 0 || lv_screen_active() != s_scr) return;
+    int64_t ms = esp_timer_get_time() / 1000;
+    for (int i = 0; i < MQ_MAX; i++)
+        if (s_mq[i].l) {
+            int off = (int)((ms * MQ_SPEED / 1000) % s_mq[i].cycle);
+            lv_obj_set_style_translate_x(s_mq[i].l, -off, 0);
+        }
+}
+
+static void mq_del_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target(e);
+    for (int i = 0; i < MQ_MAX; i++)
+        if (s_mq[i].l == o) s_mq[i].l = NULL;
+}
+
+static lv_obj_t *marquee(lv_obj_t *parent, const char *txt, const lv_font_t *font, uint32_t col, int w)
+{
+    txt = txt ? txt : "";
+    int lh = lv_font_get_line_height(font);
+    lv_point_t sz;
+    lv_text_get_size(&sz, txt, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    int slot = -1;
+    for (int i = 0; i < MQ_MAX && slot < 0; i++)
+        if (!s_mq[i].l) slot = i;
+    if (sz.x <= w || slot < 0) {   // cabe (ou não há lugar): como antes, ao centro com reticências
+        lv_obj_t *l = label(parent, txt, font, col);
+        lv_obj_set_width(l, w);
+        lv_obj_set_height(l, lh);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        return l;
+    }
+    lv_obj_t *c = lv_obj_create(parent);   // janela que recorta o texto
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, w, lh);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    char *two = lv_malloc(strlen(txt) * 2 + 8);
+    if (!two) return c;
+    strcpy(two, txt);
+    strcat(two, "      ");
+    lv_point_t sz2;
+    lv_text_get_size(&sz2, two, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    strcat(two, txt);
+    lv_obj_t *l = label(c, two, font, col);
+    lv_free(two);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(l, LV_SIZE_CONTENT);
+    lv_obj_set_pos(l, 0, 0);
+    s_mq[slot].l = l;
+    s_mq[slot].cycle = sz2.x > 0 ? sz2.x : sz.x + MQ_GAP;
+    lv_obj_add_event_cb(l, mq_del_cb, LV_EVENT_DELETE, NULL);
+    if (!s_mq_tm) s_mq_tm = lv_timer_create(mq_tick, 66, NULL);   // 15 passos/s de ~2 px: suave e barato
+    mq_tick(NULL);
+    return c;
+}
+
 static void build_menu(const cJSON *scr)
 {
     // "icon_size": ícones mais pequenos numa tela (ex.: logotipos das Stocks); centrados no mesmo lugar
@@ -1206,11 +1345,7 @@ static void build_menu(const cJSON *scr)
             lv_obj_t *v = label(t, val, &deck_font_20, color_of(jstr(it, "value_color"), C_ACCENT));
             lv_obj_align(v, LV_ALIGN_TOP_MID, 0, 112);
         }
-        lv_obj_t *s = label(t, jstr(it, "sub"), &deck_font_16, color_of(jstr(it, "sub_color"), C_SUB));
-        lv_obj_set_width(s, 128);
-        lv_obj_set_height(s, lv_font_get_line_height(&deck_font_16));
-        lv_obj_set_style_text_align(s, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_long_mode(s, LV_LABEL_LONG_DOT);
+        lv_obj_t *s = marquee(t, jstr(it, "sub"), &deck_font_16, color_of(jstr(it, "sub_color"), C_SUB), 128);
         lv_obj_align(s, LV_ALIGN_TOP_MID, 0, val ? 138 : 124);
         // selo vermelho (ex.: mensagens não lidas): o dashd manda-o em texto ("3"), como ao DashDeck
         const cJSON *bj = cJSON_GetObjectItem(it, "badge");
@@ -1534,6 +1669,10 @@ static void build_input(const cJSON *scr)
     lv_obj_set_style_bg_color(s_in_ta, lv_color_hex(C_ACCENT), LV_PART_CURSOR);
     lv_obj_set_style_border_color(s_in_ta, lv_color_hex(C_ACCENT), LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_textarea_set_max_length(s_in_ta, s_in_max);
+    if (cJSON_IsTrue(cJSON_GetObjectItem(scr, "password"))) {   // palavra-passe: escondida, numa linha
+        lv_textarea_set_password_mode(s_in_ta, true);
+        lv_textarea_set_one_line(s_in_ta, true);
+    }
     lv_textarea_set_placeholder_text(s_in_ta, jstr(scr, "placeholder") ? jstr(scr, "placeholder") : "Mensagem");
     const char *init = !strcmp(s_draft_id, s_id) ? s_draft : (jstr(scr, "text") ? jstr(scr, "text") : "");
     lv_textarea_set_text(s_in_ta, init);
@@ -2098,7 +2237,7 @@ static void notify_start(const cJSON *msg)
 // ------------------------------------------------------------------------------------ relógio
 // tpl "clock" do dashd: ecrã inteiro com uma das faces de anim.c (a hora é a do relógio do cubo; o dashd dá a
 // previsão, a paisagem e o cão). Swipe para os lados troca a face (guardada no cubo); um toque volta, menos
-// nas zonas da face do temporizador e alarme.
+// na face do temporizador e alarme (aí os toques são só dos botões).
 // O temporizador e o alarme são só do cubo: guardados na NVS, contados aqui (tick_1s, mesmo sem uConsole)
 // e tocados na coluna do cubo. Os do DashDeck (C6 + som no uConsole) são outros.
 static lv_obj_t *s_clk, *s_clk_name;
@@ -2328,7 +2467,8 @@ static void clock_ev(lv_event_t *e)
     } else if (code == LV_EVENT_SHORT_CLICKED) {
         int z = clock_zone_at();
         if (z != CZ_NONE) clock_zone(z);
-        else send_tap("back", NULL, NULL);
+        else if (s_clk_face != CLK_FACE_TIMER) send_tap("back", NULL, NULL);   // no temporizador um toque fora dos
+                                                                                // botões não sai (só o swipe muda de face)
     }
 }
 
@@ -2354,6 +2494,7 @@ static void clock_apply(const cJSON *scr)
         for (int i = 0; i < 8; i++) d->icon_pal[i] = color_of(cJSON_GetStringValue(cJSON_GetArrayItem(pal, i)), 0);
     }
     strlcpy(s_clk_bg, jstr(c, "bg") ? jstr(c, "bg") : "", sizeof(s_clk_bg));
+    d->hz = jint(c, "hz", 0);
     const char *an = jstr(c, "anim");
     d->anim = !an ? CLK_NONE : !strcmp(an, "rain") ? CLK_RAIN : !strcmp(an, "storm") ? CLK_STORM
             : !strcmp(an, "snow") ? CLK_SNOW : CLK_NONE;
@@ -2586,22 +2727,66 @@ static void pomo_check(void)
 }
 
 // ------------------------------------------------------------------------------------- Varanda do Romeu
-// O cubo em pé girado 90° para a esquerda abre a varanda (varanda.c). Desenha-se direita para quem olha e roda-se:
-// o topo de quem olha é o lado direito do painel.
+// Abre-se pela box da tela inicial (o dashd manda {"t":"varanda","show":true}). A cena (varanda.c) sobe VAR_TOP linhas
+// e em baixo fica a barra de rodapé: ✕ fecha; ADS-B, AIS e Sondas pedem ao dashd para ligar esse receptor (o SDR é um
+// só), e a varanda mostra o que ele recebe. O botão do receptor ligado fica realçado ({"t":"varanda","rx","rxs"}).
 static fr_t s_var_fr;
 static uint16_t *s_var_up;
 static lv_timer_t *s_var_tm;
 static int64_t s_var_t0;
 static bool s_var_chg;
 
+static lv_obj_t *s_var_bar, *s_var_btn[3], *s_var_rxl;
+static const char *const VAR_RX[3] = {"adsb", "ais", "sonde"};
+
 static void var_draw_fn(fr_t *f, uint32_t *buf, int stride)
 {
     varanda_draw(s_var_up, f->t);
     uint16_t *o = (uint16_t *)buf;
-    for (int y = 0; y < H; y++) {
-        uint16_t *row = &o[y * stride];
-        for (int x = 0; x < W; x++) row[x] = s_var_up[(W - 1 - x) * W + y];
+    for (int y = 0; y < H - VAR_TOP; y++)   // sem rodar; as VAR_TOP linhas de cima ficam de fora (a barra está em baixo)
+        memcpy(&o[y * stride], &s_var_up[(y + VAR_TOP) * W], W * 2);
+    for (int y = H - VAR_TOP; y < H; y++) memset(&o[y * stride], 0, W * 2);
+}
+
+// realça o receptor ligado (rx) e mostra o estado (rxs: "a ligar", "ligado", erro...)
+static void var_bar_update(const char *rx, const char *rxs)
+{
+    if (!s_var_bar) return;
+    for (int i = 0; i < 3; i++) {
+        bool on = rx && !strcmp(rx, VAR_RX[i]);
+        lv_obj_set_style_bg_color(s_var_btn[i], lv_color_hex(on ? C_ACCENT : 0x1F2833), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_var_btn[i], 0), lv_color_hex(on ? 0x061018 : C_TEXT), 0);
     }
+    if (s_var_rxl) lv_label_set_text(s_var_rxl, rxs ? rxs : "");
+}
+
+static void var_rx_cb(lv_event_t *e)
+{
+    intptr_t i = (intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i > 2) return;
+    link_send_event("varanda", "rx", VAR_RX[i], NULL, NULL);   // o dashd liga esse receptor e responde o estado
+    var_bar_update(VAR_RX[i], "a ligar...");
+}
+
+static void var_hide(void);
+static void var_close_cb(lv_event_t *e)
+{
+    (void)e;
+    s_var_want = false;
+    var_hide();
+}
+
+static lv_obj_t *var_bar_btn(const char *txt, int x, int w, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *b = box(s_var_bar, 0x1F2833, 12);
+    lv_obj_set_size(b, w, 42);
+    lv_obj_set_pos(b, x, 7);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x30404E), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+    lv_obj_t *l = label(b, txt, &deck_font_20, C_TEXT);
+    lv_obj_center(l);
+    return b;
 }
 
 static void var_tick(lv_timer_t *t)
@@ -2619,7 +2804,8 @@ static void var_ev(lv_event_t *e)
 {
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
-    varanda_event(VEV_TOUCH, pt.y, W - 1 - pt.x, NULL, NULL);   // ponto do painel -> coordenadas de quem olha
+    if (pt.y >= H - VAR_TOP) return;   // na barra de rodapé
+    varanda_event(VEV_TOUCH, pt.x, pt.y + VAR_TOP, NULL, NULL);   // ponto do ecrã -> coordenadas da cena
 }
 
 static void var_hide(void)
@@ -2630,6 +2816,7 @@ static void var_hide(void)
     fr_close(&s_var_fr);
     lv_obj_delete(s_var);
     s_var = NULL;
+    s_var_bar = s_var_rxl = NULL;
     ANIM(anim_out16(s_var_up, false));
     heap_caps_free(s_var_up);
     s_var_up = NULL;
@@ -2660,6 +2847,22 @@ static void var_show(void)
         s_var = NULL;
         return;
     }
+    // barra de rodapé: fechar e os receptores
+    s_var_bar = box(s_var, 0x0B0F16, 0);
+    lv_obj_set_size(s_var_bar, W, VAR_TOP);
+    lv_obj_set_pos(s_var_bar, 0, H - VAR_TOP);
+    lv_obj_remove_flag(s_var_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_var_bar, LV_OBJ_FLAG_CLICKABLE);   // toques na barra não chegam à cena
+    var_bar_btn(LV_SYMBOL_CLOSE, 24, 56, var_close_cb, NULL);
+    static const char *const NM[3] = {"ADS-B", "AIS", "Sondas"};
+    for (int i = 0; i < 3; i++) s_var_btn[i] = var_bar_btn(NM[i], 92 + i * 120, 112, var_rx_cb, (void *)(intptr_t)i);
+    s_var_rxl = label(s_var, "", &deck_font_16, 0xC8D2E0);   // estado do receptor, por cima da barra
+    lv_obj_set_style_bg_color(s_var_rxl, lv_color_hex(0x0B0F16), 0);
+    lv_obj_set_style_bg_opa(s_var_rxl, LV_OPA_70, 0);
+    lv_obj_set_style_pad_hor(s_var_rxl, 10, 0);
+    lv_obj_set_style_pad_ver(s_var_rxl, 3, 0);
+    lv_obj_set_style_radius(s_var_rxl, 10, 0);
+    lv_obj_align(s_var_rxl, LV_ALIGN_BOTTOM_MID, 0, -VAR_TOP - 6);
     power_info_t p;
     power_get(&p);
     s_var_chg = p.charging;
@@ -2671,25 +2874,572 @@ static void var_show(void)
     link_send_event("varanda", "open", "1", NULL, NULL);
 }
 
-bool ui_rotated_open(void)
+
+// ------------------------------------------------------------------------------------------ box SNN
+// Rede de neurónios de impulsos (snn.c) a correr no cubo. Barra de rodapé: ✕, Rede (os pontos e as ligações), Dados
+// (matriz de pesos, sincronia, processamento medido, impulsos) e Ajustes (parâmetros ao vivo). Toque estimula, palmas
+// (microfone) dão um impulso a todos e ensinam o ritmo, sacudir espalha os pontos por igual. Os pesos ficam no cartão.
+static fr_t s_snn_fr;
+static uint16_t *s_snn_buf;
+static lv_timer_t *s_snn_tm;
+static int64_t s_snn_t0, s_snn_saved;
+static int s_snn_page;
+static lv_obj_t *s_snn_bar, *s_snn_tab[3], *s_snn_adj;
+static struct { float base, pbase, spike, clap, loud; } s_snn_mic;
+
+static void snn_draw_fn(fr_t *f, uint32_t *buf, int stride)
 {
-    return (s_var || s_pomo) && !s_rot_test;
+    snn_update(f->t);
+    snn_draw(s_snn_buf, s_snn_page == 1 ? 1 : 0, f->t);
+    uint16_t *o = (uint16_t *)buf;
+    for (int y = 0; y < SNN_H; y++) memcpy(&o[y * stride], &s_snn_buf[y * SNN_W], SNN_W * 2);
 }
 
+static void snn_save_now(void)
+{
+    anim_lock();
+    char *txt = snn_weights_text();
+    anim_unlock();
+    if (txt) {
+        sd_write_text("snn_pesos.txt", txt);
+        heap_caps_free(txt);
+    }
+    s_snn_saved = esp_timer_get_time();
+}
+
+static void snn_mic_step(void)   // palmas: pico forte e curto (como na varanda)
+{
+    float pk = audio_mic_peak_db();
+    if (pk <= -119) return;
+    float now = (esp_timer_get_time() - s_snn_t0) / 1e6f;
+    if (s_snn_mic.pbase == 0) s_snn_mic.pbase = pk;
+    float over = pk - s_snn_mic.pbase;
+    if (over < 8) s_snn_mic.pbase += (pk - s_snn_mic.pbase) * 0.01f;
+    if (over > 20) {
+        if (s_snn_mic.spike == 0) s_snn_mic.spike = now;
+    } else if (s_snn_mic.spike > 0 && over < 10) {
+        if (now - s_snn_mic.spike < 0.3f) ANIM(snn_clap());
+        s_snn_mic.spike = 0;
+    }
+}
+
+static void snn_tick(lv_timer_t *t)
+{
+    float el = (esp_timer_get_time() - s_snn_t0) / 1e6f;
+    if (fr_step(&s_snn_fr, el, 0.04f)) fr_submit(&s_snn_fr, el);
+    snn_mic_step();
+    if (esp_timer_get_time() - s_snn_saved > 300000000LL) snn_save_now();   // a cada 5 min
+    lv_display_trigger_activity(NULL);
+}
+
+static void snn_ev(lv_event_t *e)
+{
+    if (s_snn_page != 0) return;
+    lv_point_t pt;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    if (pt.y < SNN_H) ANIM(snn_touch(pt.x, pt.y));
+}
+
+void snn_imu(int ev)
+{
+    if (s_snn && ev == 2) ANIM(snn_shake());   // sacudir: espalham-se por igual
+}
+
+// ---- ajustes: um slider por parâmetro (valor * escala), mais o potencial e "Esquecer"
+static const struct { const char *nm; int mn, mx; float sc; } SNN_ADJ[7] = {
+    {"Neurónios", 16, SNN_MAX, 1}, {"Acoplamento", 0, 100, 100}, {"STDP reforço", 0, 80, 1000},
+    {"STDP enfraquecimento", 0, 80, 1000}, {"Constante de tempo (s)", 30, 200, 100}, {"Ruído", 0, 60, 1000},
+    {"Alcance (px)", 30, 180, 1}};
+static lv_obj_t *s_snn_val[7];
+
+static float *snn_field(snn_par_t *p, int i)
+{
+    switch (i) {
+    case 1: return &p->eps;
+    case 2: return &p->aplus;
+    case 3: return &p->aminus;
+    case 4: return &p->tau;
+    case 5: return &p->noise;
+    default: return &p->R;
+    }
+}
+
+static void snn_val_text(int i, int v)
+{
+    char b[16];
+    if (SNN_ADJ[i].sc == 1) snprintf(b, sizeof(b), "%d", v);
+    else if (SNN_ADJ[i].sc == 100) snprintf(b, sizeof(b), "%d,%02d", v / 100, v % 100);
+    else snprintf(b, sizeof(b), "0,%03d", v);
+    lv_label_set_text(s_snn_val[i], b);
+}
+
+static void snn_slider_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_obj_t *sl = lv_event_get_target(e);
+    int v = lv_slider_get_value(sl);
+    snn_val_text(i, v);
+    if (i == 0 && lv_event_get_code(e) != LV_EVENT_RELEASED) return;   // N: só ao largar (recomeça a rede)
+    snn_par_t p;
+    anim_lock();
+    snn_get(&p);
+    if (i == 0) p.N = v;
+    else *snn_field(&p, i) = v / SNN_ADJ[i].sc;
+    snn_set(&p);
+    anim_unlock();
+}
+
+static void snn_vbar_cb(lv_event_t *e)
+{
+    snn_par_t p;
+    anim_lock();
+    snn_get(&p);
+    p.vbar = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    snn_set(&p);
+    anim_unlock();
+}
+
+static void snn_forget_cb(lv_event_t *e)
+{
+    (void)e;
+    ANIM(snn_forget());
+    toast_nolock("A rede esqueceu o que aprendeu", "info");
+}
+
+static void snn_adj_build(void)
+{
+    snn_par_t p;
+    anim_lock();
+    snn_get(&p);
+    anim_unlock();
+    s_snn_adj = box(s_snn, 0x07090F, 0);
+    lv_obj_set_size(s_snn_adj, W, SNN_H);
+    lv_obj_set_pos(s_snn_adj, 0, 0);
+    lv_obj_add_flag(s_snn_adj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(s_snn_adj, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_hor(s_snn_adj, 22, 0);
+    lv_obj_set_style_pad_ver(s_snn_adj, 12, 0);
+    lv_obj_set_style_pad_row(s_snn_adj, 2, 0);
+    for (int i = 0; i < 7; i++) {
+        lv_obj_t *row = lv_obj_create(s_snn_adj);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, lv_pct(100), 22);
+        lv_obj_t *l = label(row, SNN_ADJ[i].nm, &deck_font_16, C_SUB);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+        s_snn_val[i] = label(row, "", &deck_font_16, C_TEXT);
+        lv_obj_align(s_snn_val[i], LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_t *sl = lv_slider_create(s_snn_adj);
+        lv_obj_set_size(sl, lv_pct(96), 12);
+        lv_obj_set_style_margin_left(sl, 8, 0);
+        lv_obj_set_style_margin_bottom(sl, 10, 0);
+        lv_slider_set_range(sl, SNN_ADJ[i].mn, SNN_ADJ[i].mx);
+        int v = i == 0 ? p.N : (int)lroundf(*snn_field(&p, i) * SNN_ADJ[i].sc);
+        lv_slider_set_value(sl, v, LV_ANIM_OFF);
+        snn_val_text(i, v);
+        lv_obj_set_style_bg_color(sl, lv_color_hex(0x1A2230), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(sl, lv_color_hex(0xC9F56B), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(sl, lv_color_hex(0xE6EDF6), LV_PART_KNOB);
+        lv_obj_add_event_cb(sl, snn_slider_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(sl, snn_slider_cb, LV_EVENT_RELEASED, (void *)(intptr_t)i);
+        lv_obj_add_flag(sl, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    }
+    lv_obj_t *row = lv_obj_create(s_snn_adj);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, lv_pct(100), 44);
+    lv_obj_t *sw = lv_switch_create(row);
+    lv_obj_set_size(sw, 56, 30);
+    lv_obj_align(sw, LV_ALIGN_LEFT_MID, 0, 0);
+    if (p.vbar) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(0xFFB24A), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(sw, snn_vbar_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_t *sl = label(row, "Potencial", &deck_font_16, C_TEXT);
+    lv_obj_align(sl, LV_ALIGN_LEFT_MID, 66, 0);
+    lv_obj_t *fg = box(row, 0x5A1E28, 12);
+    lv_obj_set_size(fg, 200, 40);
+    lv_obj_align(fg, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_flag(fg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(fg, snn_forget_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *fl = label(fg, "Esquecer o aprendido", &deck_font_16, C_TEXT);
+    lv_obj_center(fl);
+}
+
+static void snn_page(int pg)
+{
+    s_snn_page = pg;
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_style_bg_color(s_snn_tab[i], lv_color_hex(i == pg ? C_ACCENT : 0x1F2833), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_snn_tab[i], 0), lv_color_hex(i == pg ? 0x061018 : C_TEXT), 0);
+    }
+    if (pg == 2 && !s_snn_adj) snn_adj_build();
+    if (pg != 2 && s_snn_adj) {
+        lv_obj_delete(s_snn_adj);
+        s_snn_adj = NULL;
+    }
+}
+
+static void snn_tab_cb(lv_event_t *e)
+{
+    snn_page((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void snn_hide(void);
+static void snn_close_cb(lv_event_t *e)
+{
+    (void)e;
+    snn_hide();
+}
+
+static lv_obj_t *snn_bar_btn(const char *txt, int x, int w, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *b = box(s_snn_bar, 0x1F2833, 12);
+    lv_obj_set_size(b, w, 42);
+    lv_obj_set_pos(b, x, 7);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x30404E), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+    lv_obj_t *l = label(b, txt, &deck_font_20, C_TEXT);
+    lv_obj_center(l);
+    return b;
+}
+
+static void snn_hide(void)
+{
+    if (!s_snn) return;
+    snn_save_now();
+    if (s_snn_tm) lv_timer_delete(s_snn_tm);
+    s_snn_tm = NULL;
+    fr_close(&s_snn_fr);
+    lv_obj_delete(s_snn);
+    s_snn = s_snn_bar = s_snn_adj = NULL;
+    ANIM(anim_out16(s_snn_buf, false));
+    ANIM(snn_close());
+    heap_caps_free(s_snn_buf);
+    s_snn_buf = NULL;
+    audio_mic_local(false);
+    screen_cover();
+}
+
+static void snn_show(void)
+{
+    if (s_snn) return;
+    s_snn_buf = heap_caps_malloc(SNN_W * SNN_H * 2, MALLOC_CAP_SPIRAM);
+    bool ok = s_snn_buf != NULL;
+    if (ok) {
+        anim_lock();
+        ok = snn_open();
+        anim_unlock();
+    }
+    if (!ok) {
+        heap_caps_free(s_snn_buf);
+        s_snn_buf = NULL;
+        toast_nolock("Sem memória para a rede", "err");
+        return;
+    }
+    ANIM(anim_out16(s_snn_buf, true));
+    s_snn = box(lv_layer_top(), 0x000000, 0);
+    lv_obj_set_size(s_snn, W, H);
+    lv_obj_add_flag(s_snn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_snn, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_remove_flag(s_snn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_snn, snn_ev, LV_EVENT_PRESSED, NULL);
+    if (!fr_open(&s_snn_fr, s_snn, W, SNN_H, snn_draw_fn)) {
+        lv_obj_delete(s_snn);
+        s_snn = NULL;
+        ANIM(anim_out16(s_snn_buf, false));
+        ANIM(snn_close());
+        heap_caps_free(s_snn_buf);
+        s_snn_buf = NULL;
+        return;
+    }
+    s_snn_bar = box(s_snn, 0x0B0F16, 0);
+    lv_obj_set_size(s_snn_bar, W, H - SNN_H);
+    lv_obj_set_pos(s_snn_bar, 0, SNN_H);
+    lv_obj_remove_flag(s_snn_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_snn_bar, LV_OBJ_FLAG_CLICKABLE);
+    snn_bar_btn(LV_SYMBOL_CLOSE, 24, 56, snn_close_cb, NULL);
+    static const char *const NM[3] = {"Rede", "Dados", "Ajustes"};
+    for (int i = 0; i < 3; i++) s_snn_tab[i] = snn_bar_btn(NM[i], 92 + i * 124, 116, snn_tab_cb, (void *)(intptr_t)i);
+    memset(&s_snn_mic, 0, sizeof(s_snn_mic));
+    audio_mic_local(true);
+    s_snn_t0 = esp_timer_get_time();
+    s_snn_saved = s_snn_t0;
+    s_snn_tm = lv_timer_create(snn_tick, 15, NULL);
+    snn_page(0);
+    snn_tick(NULL);
+    screen_cover();
+}
+
+// ------------------------------------------------------------------------------------------ box Rádio
+// FM pelo RTL-SDR do uConsole (host/radiod.py): o dashd manda o estado ({"t":"radio",...}) e o áudio em quadros
+// binários (audio_stream). Barra de rodapé: ✕, Rádio, Estações, Sinal, ◀ ▶ (estação anterior/seguinte). Na página
+// Rádio arrastar a régua sintoniza à mão (passos de 100 kHz); bater no cubo passa à seguinte, agitar escolhe uma ao acaso.
+static fr_t s_radio_fr;
+static uint16_t *s_radio_buf;
+static lv_timer_t *s_radio_tm;
+static int64_t s_radio_t0, s_radio_sent_t, s_radio_armed_t;
+static int s_radio_page, s_radio_sent = -1;
+static lv_obj_t *s_radio_bar, *s_radio_tab[3];
+static struct { bool on, moved; int x0, y0, f0; float s0; } s_rdrag;
+static float s_radio_scroll;
+
+static void radio_draw_fn(fr_t *f, uint32_t *buf, int stride)
+{
+    radio_draw(s_radio_buf, s_radio_page, f->t);
+    uint16_t *o = (uint16_t *)buf;
+    for (int y = 0; y < RADIO_H; y++) memcpy(&o[y * stride], &s_radio_buf[y * RADIO_W], RADIO_W * 2);
+}
+
+static void radio_tune_send(int f10, bool force)
+{
+    int64_t now = esp_timer_get_time();
+    if (!force && (f10 == s_radio_sent || now - s_radio_sent_t < 250000)) return;   // a arrastar: no máximo 4/s
+    char b[8];
+    snprintf(b, sizeof(b), "%d", f10);
+    link_send_event("radio", "tune", b, NULL, NULL);
+    s_radio_sent = f10;
+    s_radio_sent_t = now;
+}
+
+static void radio_tick(lv_timer_t *t)
+{
+    float el = (esp_timer_get_time() - s_radio_t0) / 1e6f;
+    if (fr_step(&s_radio_fr, el, 0.04f)) fr_submit(&s_radio_fr, el);
+    if (s_rdrag.on && s_rdrag.moved) {   // a régua parada mas o dedo em cima: manda quando acalmar
+        int f;
+        anim_lock();
+        f = radio_target();
+        anim_unlock();
+        radio_tune_send(f, false);
+    }
+    if (s_radio_armed_t && esp_timer_get_time() - s_radio_armed_t > 3000000) {
+        s_radio_armed_t = 0;
+        ANIM(radio_free_armed(false));
+    }
+    lv_display_trigger_activity(NULL);
+}
+
+static void radio_ev(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_point_t pt;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    if (pt.y >= RADIO_H && code == LV_EVENT_PRESSED) return;
+    if (code == LV_EVENT_PRESSED) {
+        s_rdrag.on = true;
+        s_rdrag.moved = false;
+        s_rdrag.x0 = pt.x;
+        s_rdrag.y0 = pt.y;
+        s_rdrag.s0 = s_radio_scroll;
+        anim_lock();
+        s_rdrag.f0 = radio_target();
+        anim_unlock();
+        return;
+    }
+    if (!s_rdrag.on) return;
+    int dx = pt.x - s_rdrag.x0, dy = pt.y - s_rdrag.y0;
+    if (code == LV_EVENT_PRESSING) {
+        if (abs(dx) + abs(dy) > 8) s_rdrag.moved = true;
+        if (!s_rdrag.moved) return;
+        if (s_radio_page == 0 && s_rdrag.y0 >= RADIO_DIAL_Y0 - 20 && s_rdrag.y0 < RADIO_DIAL_Y1 + 70) {
+            int f = s_rdrag.f0 - (int)lroundf(dx * 10 / 64.0f);   // 64 px por MHz, passos de 100 kHz
+            anim_lock();
+            radio_dragging(true);
+            radio_set_target(f);
+            f = radio_target();
+            anim_unlock();
+            radio_tune_send(f, false);
+        } else if (s_radio_page == 1) {
+            int n;
+            anim_lock();
+            n = radio_list_count();
+            float mx = n - (RADIO_H - 10) / RADIO_LIST_ROW;
+            s_radio_scroll = s_rdrag.s0 - dy / (float)RADIO_LIST_ROW;
+            if (s_radio_scroll > mx) s_radio_scroll = mx;
+            if (s_radio_scroll < 0) s_radio_scroll = 0;
+            radio_list_scroll(s_radio_scroll);
+            anim_unlock();
+        }
+        return;
+    }
+    if (code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
+    s_rdrag.on = false;
+    anim_lock();
+    radio_dragging(false);
+    int f = radio_target();
+    bool busy = radio_busy();
+    anim_unlock();
+    if (s_rdrag.moved) {
+        if (s_radio_page == 0) radio_tune_send(f, true);
+        return;
+    }
+    // toques
+    int x = s_rdrag.x0, y = s_rdrag.y0;
+    if (s_radio_page == 0) {
+        if (busy && y >= 140 && y < 182) {   // libertar o SDR: dois toques (confirmação)
+            if (s_radio_armed_t) {
+                s_radio_armed_t = 0;
+                ANIM(radio_free_armed(false));
+                link_send_event("radio", "free", "1", NULL, NULL);
+            } else {
+                s_radio_armed_t = esp_timer_get_time();
+                ANIM(radio_free_armed(true));
+            }
+        } else if (y >= RADIO_VOL_Y0 - 6) {   // volume
+            int v = audio_get_vol();
+            if (x < 76) audio_set_vol(v - 5);
+            else if (x > 404) audio_set_vol(v + 5);
+            else audio_set_vol((x - 80) * 100 / 320);
+        }
+    } else if (s_radio_page == 1) {
+        int nf;
+        anim_lock();
+        nf = radio_list_at(y, s_radio_scroll);
+        if (nf > 0) radio_set_target(nf);
+        anim_unlock();
+        if (nf > 0) radio_tune_send(nf, true);
+    }
+}
+
+void radio_imu(int ev)
+{
+    if (!s_radio) return;
+    int f;
+    anim_lock();
+    // bater do lado direito (ou no topo): a seguinte; do lado esquerdo: a anterior; agitar: ao acaso
+    f = ev == 2 ? radio_random() : radio_seek(ev == 3 ? -1 : 1);
+    anim_unlock();
+    radio_tune_send(f, true);
+}
+
+static void radio_page_set(int pg)
+{
+    s_radio_page = pg;
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_style_bg_color(s_radio_tab[i], lv_color_hex(i == pg ? C_ACCENT : 0x1F2833), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_radio_tab[i], 0), lv_color_hex(i == pg ? 0x061018 : C_TEXT), 0);
+    }
+}
+
+static void radio_tab_cb(lv_event_t *e)
+{
+    radio_page_set((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void radio_seek_cb(lv_event_t *e)
+{
+    int dir = (int)(intptr_t)lv_event_get_user_data(e), f;
+    anim_lock();
+    f = radio_seek(dir);
+    anim_unlock();
+    radio_tune_send(f, true);
+}
+
+static void radio_hide(void);
+static void radio_close_cb(lv_event_t *e)
+{
+    (void)e;
+    radio_hide();
+}
+
+static lv_obj_t *radio_bar_btn(const char *txt, int x, int w, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *b = box(s_radio_bar, 0x1F2833, 12);
+    lv_obj_set_size(b, w, 42);
+    lv_obj_set_pos(b, x, 7);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x30404E), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+    lv_obj_center(label(b, txt, &deck_font_20, C_TEXT));
+    return b;
+}
+
+static void radio_hide(void)
+{
+    if (!s_radio) return;
+    audio_stream(false);
+    link_send_event("radio", "open", "0", NULL, NULL);
+    if (s_radio_tm) lv_timer_delete(s_radio_tm);
+    s_radio_tm = NULL;
+    fr_close(&s_radio_fr);
+    lv_obj_delete(s_radio);
+    s_radio = s_radio_bar = NULL;
+    ANIM(anim_out16(s_radio_buf, false));
+    heap_caps_free(s_radio_buf);
+    s_radio_buf = NULL;
+    screen_cover();
+}
+
+static void radio_show(void)
+{
+    if (s_radio) return;
+    s_radio_buf = heap_caps_malloc(RADIO_W * RADIO_H * 2, MALLOC_CAP_SPIRAM);
+    if (!s_radio_buf) {
+        toast_nolock("Sem memória para o rádio", "err");
+        return;
+    }
+    ANIM(radio_reset());
+    ANIM(anim_out16(s_radio_buf, true));
+    s_radio = box(lv_layer_top(), 0x000000, 0);
+    lv_obj_set_size(s_radio, W, H);
+    lv_obj_add_flag(s_radio, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_radio, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_remove_flag(s_radio, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_radio, radio_ev, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_radio, radio_ev, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_radio, radio_ev, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_radio, radio_ev, LV_EVENT_PRESS_LOST, NULL);
+    if (!fr_open(&s_radio_fr, s_radio, W, RADIO_H, radio_draw_fn)) {
+        lv_obj_delete(s_radio);
+        s_radio = NULL;
+        ANIM(anim_out16(s_radio_buf, false));
+        heap_caps_free(s_radio_buf);
+        s_radio_buf = NULL;
+        return;
+    }
+    s_radio_bar = box(s_radio, 0x0B0F16, 0);
+    lv_obj_set_size(s_radio_bar, W, H - RADIO_H);
+    lv_obj_set_pos(s_radio_bar, 0, RADIO_H);
+    lv_obj_remove_flag(s_radio_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_radio_bar, LV_OBJ_FLAG_CLICKABLE);
+    radio_bar_btn(LV_SYMBOL_CLOSE, 14, 52, radio_close_cb, NULL);
+    static const char *const NM[3] = {"Rádio", "Estações", "Sinal"};
+    static const int TX[3] = {74, 172, 290}, TW[3] = {90, 110, 80};
+    for (int i = 0; i < 3; i++) s_radio_tab[i] = radio_bar_btn(NM[i], TX[i], TW[i], radio_tab_cb, (void *)(intptr_t)i);
+    radio_bar_btn(LV_SYMBOL_PREV, 378, 42, radio_seek_cb, (void *)(intptr_t)-1);
+    radio_bar_btn(LV_SYMBOL_NEXT, 426, 42, radio_seek_cb, (void *)(intptr_t)1);
+    s_radio_scroll = 0;
+    s_radio_sent = -1;
+    s_radio_armed_t = 0;
+    memset(&s_rdrag, 0, sizeof(s_rdrag));
+    audio_stream(true);
+    s_radio_t0 = esp_timer_get_time();
+    s_radio_tm = lv_timer_create(radio_tick, 15, NULL);
+    radio_page_set(0);
+    radio_tick(NULL);
+    screen_cover();
+    link_send_event("radio", "open", "1", NULL, NULL);
+}
+
+bool ui_rotated_open(void)
+{
+    return s_pomo && !s_rot_test;   // a varanda já não abre pela rotação (é uma box)
+}
+
+void snn_imu(int ev);
 void ui_imu_event(int ev)
 {
-    if (s_var) varanda_event(ev == 1 ? VEV_KNOCK : VEV_SHAKE, 0, 0, NULL, NULL);
+    // ev: 1 batida (topo/frente), 3 batida do lado esquerdo, 4 do lado direito, 2 agitar
+    if (s_var) varanda_event(ev == 2 ? VEV_SHAKE : VEV_KNOCK, 0, 0, NULL, NULL);
+    snn_imu(ev);
+    radio_imu(ev);
 }
 
 void ui_orient(int ori)
 {
     if (!bsp_display_lock(500)) return;
-    s_var_want = ori == 2;
     s_rot_test = false;
-    if (ori == 1) pomo_show();
+    if (ori == 1) pomo_show();   // girado à direita: Pomodoro; à esquerda já não abre a varanda (é uma box)
     else pomo_hide();
-    if (ori == 2) var_show();
-    else var_hide();
     wake_nolock();
     bsp_display_unlock();
 }
@@ -3381,16 +4131,19 @@ static void mem_report(void)
     TaskStatus_t *ts = heap_caps_malloc(sizeof(TaskStatus_t) * (n + 4), MALLOC_CAP_SPIRAM);
     if (ts) {
         n = uxTaskGetSystemState(ts, n + 4, NULL);
-        cJSON *a = cJSON_AddArrayToObject(o, "tasks");   // [nome, folga mínima (bytes), stack na PSRAM]
+        // [nome, folga mínima (bytes), stack na PSRAM, tempo de CPU (us, contador de 32 bits: usar diferenças)]
+        cJSON *a = cJSON_AddArrayToObject(o, "tasks");
         for (UBaseType_t i = 0; i < n; i++) {
             cJSON *e = cJSON_CreateArray();
             cJSON_AddItemToArray(e, cJSON_CreateString(ts[i].pcTaskName));
             cJSON_AddItemToArray(e, cJSON_CreateNumber(ts[i].usStackHighWaterMark));
             cJSON_AddItemToArray(e, cJSON_CreateNumber(esp_ptr_external_ram(ts[i].pxStackBase) ? 1 : 0));
+            cJSON_AddItemToArray(e, cJSON_CreateNumber((double)ts[i].ulRunTimeCounter));
             cJSON_AddItemToArray(a, e);
         }
         heap_caps_free(ts);
     }
+    cJSON_AddNumberToObject(o, "us", (double)esp_timer_get_time());
     cJSON *mk = cJSON_AddArrayToObject(o, "marks");   // [fase, ms, livre, mínimo até aí, maior bloco]
     for (int i = 0; i < s_nmarks; i++) {
         cJSON *e = cJSON_CreateArray();
@@ -3520,7 +4273,7 @@ static void ui_handle_msg(const cJSON *msg, link_via_t via)
     else if (!strcmp(t, "varanda")) {   // dados do dashd para a varanda; "reload": imagens novas no cartão
         varanda_event_json(msg);
         const cJSON *sh = cJSON_GetObjectItem(msg, "show");   // testes sem girar o cubo
-        if (cJSON_IsTrue(sh)) { s_var_want = true; s_rot_test = true; var_show(); }
+        if (cJSON_IsTrue(sh)) { s_var_want = true; var_show(); }   // a box da tela inicial (ou testes)
         if (cJSON_IsFalse(sh)) { s_var_want = false; var_hide(); }
         const char *ev = jstr(msg, "ev");                      // testes: knock shake clap noise charge pet
         if (ev && s_var) {
@@ -3529,10 +4282,36 @@ static void ui_handle_msg(const cJSON *msg, link_via_t via)
             for (int i = 0; i < 6; i++)
                 if (!strcmp(ev, EVN[i])) varanda_event(EVT[i], 0, 0, NULL, NULL);
         }
+        if (jstr(msg, "rx") || jstr(msg, "rxs")) var_bar_update(jstr(msg, "rx"), jstr(msg, "rxs"));
         if (cJSON_IsTrue(cJSON_GetObjectItem(msg, "reload")) && !s_var) {
             ANIM(varanda_unload());
             if (s_var_want) var_show();
         }
+    }
+    else if (!strcmp(t, "radio")) {   // {"t":"radio","show":bool} e o estado do dashd (radio.h); "page": testes
+        const cJSON *sh = cJSON_GetObjectItem(msg, "show");
+        if (cJSON_IsTrue(sh)) radio_show();
+        if (cJSON_IsFalse(sh)) radio_hide();
+        if (s_radio) {
+            ANIM(radio_apply(msg));
+            const cJSON *pg = cJSON_GetObjectItem(msg, "page");
+            if (cJSON_IsNumber(pg)) radio_page_set(pg->valueint % 3);
+            const char *tu = jstr(msg, "tap");   // testes: "seek+" "seek-" "drag:<f10>"
+            if (tu && !strncmp(tu, "drag:", 5)) {
+                int f = atoi(tu + 5);
+                ANIM(radio_set_target(f));
+                radio_tune_send(f, true);
+            }
+        }
+    }
+    else if (!strcmp(t, "snn")) {   // {"t":"snn","show":bool,"page":n} (a box da tela inicial); "clap"/"shake": testes
+        const cJSON *sh = cJSON_GetObjectItem(msg, "show");
+        if (cJSON_IsTrue(sh)) snn_show();
+        if (cJSON_IsFalse(sh)) snn_hide();
+        const cJSON *pg = cJSON_GetObjectItem(msg, "page");
+        if (s_snn && cJSON_IsNumber(pg)) snn_page(pg->valueint);
+        if (s_snn && cJSON_IsTrue(cJSON_GetObjectItem(msg, "clap"))) ANIM(snn_clap());
+        if (s_snn && cJSON_IsTrue(cJSON_GetObjectItem(msg, "shake"))) ANIM(snn_shake());
     }
     else if (!strcmp(t, "busytest")) busy_start("teste", NULL);   // "a pensar" como depois de um toque (testes)
     else if (!strcmp(t, "wifiui")) {   // ecrã "Redes Wi-Fi" do cubo; "pw": abre a palavra-passe dessa rede (testes)
@@ -3560,7 +4339,10 @@ static void ui_handle_msg(const cJSON *msg, link_via_t via)
     else if (!strcmp(t, "rot")) {
         // experimental: a rotação do toque ainda tem de ser confirmada na placa
         bsp_display_rotation_set((bsp_display_rotation_t)(jint(msg, "v", 0) & 3));
-    } else if (!strcmp(t, "offline")) boot_show();
+    } else if (!strcmp(t, "offline")) {   // ecrã de arranque; "away": já o de "sem ligação" (testes)
+        if (cJSON_IsTrue(cJSON_GetObjectItem(msg, "away"))) boot_show_mode(true);
+        else boot_show();
+    }
     bsp_display_unlock();
 }
 

@@ -21,6 +21,7 @@ import unicodedata
 from pathlib import Path
 
 import emojis
+import notifications
 import icons
 import providers
 import xdgapps
@@ -269,6 +270,9 @@ class Engine:
 
     def notify_all(self, msg: dict, emoji_text: dict | None = None) -> None:
         """Aviso para todos os ecrãs ligados (mensagens, squawks, alarme)."""
+        kind = {"squawk": "squawk", "alarm": "alarme"}.get(msg.get("kind", ""), "mensagem")
+        notifications.add(msg.get("text", ""), "err" if kind == "squawk" else "info",
+                          {"squawk": "ADS-B", "alarme": "Relógio"}.get(kind, "MeshDeck"), kind, msg.get("from", ""))
         for _ in self.each_session():
             if emoji_text:
                 self.send_emojis(emoji_text)
@@ -331,6 +335,8 @@ class Engine:
         return self.providers[key]
 
     def toast(self, text: str, level: str = "info") -> None:
+        cur = self.node() if self.stack else {}
+        notifications.add(text, level, cur.get("label") or "DashDeck", "aviso")   # histórico (box Notificações)
         self.link.send({"t": "toast", "text": text, "level": level})
 
     def service_groups(self) -> dict[str, list[str]]:
@@ -347,6 +353,10 @@ class Engine:
     def canvas_area(self) -> tuple[int, int]:
         """Área útil do conteúdo no ESP (sem barra e margens), para os plots."""
         return self.esp_w - 12, self.esp_h - 24 - 12
+
+    def map_area(self) -> tuple[int, int]:
+        """Área dos mapas arrastáveis (os botões ficam por cima do mapa)."""
+        return self.canvas_area()
 
     def send_dock(self) -> None:
         views = [{k: v for k, v in self.item_view(i).items() if k != "sub"} for i in self.dock[:6]]
@@ -593,7 +603,9 @@ class Engine:
                     scr.update(prov.render_detail(node["dynamic"]))   # refeito a cada atualização
                 self._item_imgs(scr)
             else:
-                scr.update({k: v for k, v in node.items() if k in ("tpl", "rows", "items", "lines", "text", "buttons")})
+                scr.update({k: v for k, v in node.items() if k in ("tpl", "rows", "items", "lines", "text", "buttons",
+                                                                    # "input" (teclado do DashDeck³)
+                                                                    "placeholder", "max", "password", "to", "to_sub")})
         elif t == "text":
             scr.update(tpl="text", text=node.get("text", ""))
         else:
@@ -666,9 +678,35 @@ class Engine:
             name = mesh.sender_name(m)
             text = m.get("text", "")
             log.info("mensagem direta de %s", name)
-            self.notify_all({"t": "notify", "from": name, "text": text}, {"text": text, "from": name})
+            msg = {"t": "notify", "from": name, "text": text}
+            if not getattr(mesh, "sound", True):   # som das mensagens desligado (Painel do MeshDeck no cubo)
+                msg["sound"] = False
+            self.notify_all(msg, {"text": text, "from": name})
             self.notified = (node, m)
             self.notified_sq = None
+        try:
+            chan = mesh.new_channel()
+        except Exception as e:
+            log.debug("canais: %s", e)
+            return
+        if chan and not new and getattr(mesh, "sound", True):
+            self.message_chime(node)
+
+    def message_chime(self, mesh_node: dict) -> None:
+        """Mensagem de canal nova: um som no DashDeck³ se estiver na tela inicial ou dentro do Meshtastic (menos
+        nas Conversas, onde a mensagem já aparece). As diretas têm o aviso com som em qualquer tela."""
+        for sess in self.each_session():
+            if sess.kind != "deck3":
+                continue
+            st = self.stack
+            if len(st) == 1:
+                pass
+            elif st[1].get("id") == mesh_node["id"]:
+                if self.page.get(mesh_node["id"], 0) == self.provider(mesh_node).PAGES.index("Conversas"):
+                    continue
+            else:
+                continue
+            self.link.send({"t": "tones", "seq": [[1047, 70], [0, 30], [1568, 110]]})
 
     SQUAWK = {"7500": "sequestro", "7600": "falha de rádio", "7700": "emergência"}
     SQUAWK_RED = 300   # s com o avião do cabeçalho a vermelho depois de um aviso
@@ -960,6 +998,7 @@ class Engine:
             if self.esp_ready:
                 self.shot(data)
         elif kind == "notify":   # aviso pedido por um provider (alarme/temporizador do relógio do C6)
+            notifications.add(data.get("text", ""), "warn", "Relógio", "alarme", data.get("title", ""))
             if self.esp_ready:
                 self.link.send({"t": "notify", **data})
         elif kind == "msg":

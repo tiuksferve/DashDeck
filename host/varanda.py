@@ -8,7 +8,10 @@ tamanho, a âncora e as poses). Convertem-se para formatos simples que o firmwar
   varanda/v_<versão>.ok  marca de que o conjunto está completo (o dashd vê-a com um "ls" e não volta a enviar)
 
 Dados da vista ({"t":"varanda", ...}, a cada VIEW_S enquanto a varanda está aberta): tempo ("wx": rain, storm,
-snow ou ""), nascer e pôr do sol ("sun": [min, min]), o avião e o barco mais próximos ("planes", "boats").
+snow ou ""; "temp", "tmax", "tmin", "icon" para junto do relógio), nascer e pôr do sol ("sun": [min, min]), e o avião,
+o barco e a sonda (ao vivo) mais perto de casa ("planes", "boats", "sondes"; vazias quando não há).
+A varanda abre-se pela box da tela inicial (type = "varanda"); a barra de rodapé do cubo pede um receptor
+({"t":"varanda","rx":"adsb|ais|sonde"}), que o dashd liga e desliga quando ela fechar.
 """
 from __future__ import annotations
 
@@ -65,11 +68,12 @@ def _dist_km(a: tuple[float, float], b: tuple[float, float]) -> float:
     return 6371 * 2 * math.asin(math.sqrt(h))
 
 
-def _nearest(prov) -> tuple[dict, float] | None:
-    """O alvo com posição mais perto da estação do provider (ADS-B/AIS), e a distância em km."""
+def _nearest(prov, home: tuple[float, float] | None) -> tuple[dict, float] | None:
+    """O alvo com posição mais perto de casa (posição do relógio: GPS, Meshtastic ou a do tempo; senão a estação do
+    receptor), e a distância em km."""
     try:
         prov.load()
-        st = prov.station()
+        st = home or prov.station()
     except Exception as e:  # o provider pode estar sem serviço
         log.debug("varanda: %s", e)
         return None
@@ -83,35 +87,66 @@ def _nearest(prov) -> tuple[dict, float] | None:
     return best
 
 
+def _home(clk) -> tuple[float, float] | None:
+    if not clk:
+        return None
+    try:
+        p = clk._position()
+    except Exception:
+        p = None
+    if not p and getattr(clk, "weather", None):
+        p = clk.weather._pos()
+    return (float(p[0]), float(p[1])) if p else None
+
+
+SONDE_LIVE_S = 600   # uma sonda só aparece com dados recentes (voo ao vivo)
+
+
 def view(app) -> dict:
-    """A mensagem com os dados da vista, a partir dos providers do menu (relógio, ADS-B, AIS)."""
-    msg: dict = {"t": "varanda"}
+    """A mensagem com os dados da vista, a partir dos providers do menu (relógio, ADS-B, AIS, Sondas). As listas vão
+    sempre (vazias quando não há nada: o cubo deixa de mostrar)."""
+    msg: dict = {"t": "varanda", "planes": [], "boats": [], "sondes": []}
     provs = {}
     for node in _nodes(app.cfg.get("menu", []) + app.cfg.get("dock", [])):
         kind = node.get("provider")
-        if kind in ("clock", "adsb", "ais") and kind not in provs:
+        if kind in ("clock", "adsb", "ais", "sonde") and kind not in provs:
             try:
                 provs[kind] = app.provider(node)
             except Exception as e:
                 log.debug("varanda: provider %s: %s", kind, e)
     clk = provs.get("clock")
+    home = _home(clk)
     wx = clk._wx() if clk and hasattr(clk, "_wx") else None
     if wx:
         msg["wx"] = {"chuva": "rain", "trovoada": "storm", "neve": "snow"}.get(wx.get("kind", ""), "")
+        # junto ao relógio: temperatura, máxima/mínima e o ícone (0 limpo, 1 nuvens, 2 chuva, 3 trovoada, 4 neve)
+        if wx.get("t") is not None:
+            msg.update(temp=round(wx["t"]), tmax=round(wx.get("max", wx["t"])), tmin=round(wx.get("min", wx["t"])))
+        msg["icon"] = {"limpo": 0, "parcial": 1, "nublado": 1, "nevoeiro": 1, "chuva": 2, "trovoada": 3,
+                       "neve": 4}.get(wx.get("kind", ""), 0)
         if wx.get("sunrise") and wx.get("sunset"):
             msg["sun"] = [int(wx["sunrise"]), int(wx["sunset"])]
     if "adsb" in provs:
-        n = _nearest(provs["adsb"])
+        n = _nearest(provs["adsb"], home)
         if n:
             t, d = n
             alt = t["raw"].get("alt_baro") or t["raw"].get("alt_geom") or 0
             alt_m = round(alt * 0.3048) if isinstance(alt, (int, float)) else 0
             msg["planes"] = [{"id": t["name"][:15], "alt": alt_m, "dist": round(d, 1)}]
     if "ais" in provs:
-        n = _nearest(provs["ais"])
+        n = _nearest(provs["ais"], home)
         if n:
             t, d = n
             msg["boats"] = [{"name": t["name"][:23], "dist": round(d / 1.852, 1)}]
+    if "sonde" in provs:
+        sp = provs["sonde"]
+        n = _nearest(sp, home)
+        fl = getattr(sp, "flight", None)
+        if n and fl and fl.age() < SONDE_LIVE_S:
+            t, d = n
+            alt = (t.get("raw") or {}).get("alt") or 0
+            msg["sondes"] = [{"id": t["name"][:15], "alt": round(alt) if isinstance(alt, (int, float)) else 0,
+                              "dist": round(d, 1)}]
     return msg
 
 

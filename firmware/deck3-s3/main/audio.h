@@ -5,6 +5,8 @@
 //  {"t":"vol","v":0..100}                            volume do altifalante
 //  {"t":"mic","hz":10}  (0 = parar)                   envia {"t":"mic","db":-35.2,"peak":-20.1}
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "cJSON.h"
 
@@ -12,5 +14,12 @@ void audio_init(void);
 bool audio_handle(const cJSON *msg);   // true se a mensagem era de som
 void audio_tone(int freq, int ms, int vol);
 int audio_get_vol(void);
+void audio_set_vol(int v);                  // 0..100, guardado na NVS
+// Áudio em contínuo (box Rádio): PCM 16 bits mono a 16 kHz, pelo WebSocket em quadros binários "A" + PCM.
+void audio_stream(bool on);
+void audio_stream_push(const uint8_t *pcm, size_t len);
+int audio_stream_ms(void);                  // áudio na fila (ms)
+uint32_t audio_stream_bytes(void);          // bytes recebidos desde a última chamada
 void audio_mic_local(bool on);             // ler o microfone só para o cubo (varanda), sem enviar ao host
 float audio_mic_db(void);                  // último nível (dBFS); -120 sem leitura
+float audio_mic_peak_db(void);             // pico mais alto desde a última chamada (dBFS; palmas)

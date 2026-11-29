@@ -99,7 +99,8 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   Sem tarefas nem necessidades. Testes: `{"t":"varanda","show":true,"mode":"day","ev":"knock"}`. Falta: voz,
   marcos com o tempo, afinar os limiares do microfone e o sentido da inclinação no cubo real.
 - **Mapas:** os tiles chegam por `bg` (`bg.c`, PSRAM) e o `plot.c` desenha-os por baixo. O dashd dá ao cubo uma
-  área de 444×320 para o plot (cabe uma fila de botões por baixo).
+  área de 444×320 para o plot (cabe uma fila de botões por baixo); os mapas arrastáveis têm 444×384 (`map_area`,
+  até aos pontos das páginas: os botões ficam por cima do mapa e os avisos aparecem por cima dele).
 - **Câmara (box do CamDeck):** quadros `jpg` desenhados no canvas `live` do `plot.c` (buffer próprio, que fica entre
   `update`s) com o TJpgDec **do LVGL** (`LV_USE_TJPGD`): tem os mesmos nomes do da ROM e é ele que o linker usa, por isso
   o header é `src/libs/tjpgd/tjpgd.h` (sem redução de escala; entrega B, G, R). ~70 ms por quadro de 444×250.
@@ -113,6 +114,21 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   do céu de cada linha); o cubo desenha por trás o mesmo céu animado da aurora (`sky_layer`, sem as cortinas). Paisagem e aurora: scrim redondo (`scrim_lo`) atrás da
   hora e da previsão, e as nuvens ficam por baixo da zona da hora (no dashd, `render_scene` com w == h). Colorida:
   fundo com o céu de agora (azul fundo de dia, brilho ao crepúsculo, estrelas de noite) e a bateria numa pilha.
+- **Relógio (0.17.0):** a aurora é sempre de noite e com aurora (cortinas mais altas, `s_aur_top`/`s_aur_h`), com a
+  hora e o tempo em baixo, sobre o lago. A paisagem no cubo tem o lago em `hz` = 168 (o `AB_HZ` da aurora; o dashd
+  manda `clock.hz` e desenha a terra com `render_scene(hz=168)`) e o cubo desenha a água com `lake()`, a mesma da
+  aurora. Face cubo: letreiro LED (`led_sign`) por baixo da bateria com a data, a semana e o tempo. Na face do
+  temporizador um toque fora dos botões não sai.
+- **Rádio (0.18.0):** `radio.c` (desenho e estado) + secção no `ui.c`. Áudio em frames binários do WebSocket (`net.c`,
+  op 0x2, `A` + PCM 16 kHz mono) direto para `audio_stream_push`: fila circular de 2 s na PSRAM, começa com 300 ms e
+  estica/encolhe ±1 amostra em 256 para a fila ficar à volta disso (relógios do SDR e do I2S diferentes); os tons
+  têm prioridade. No uConsole, `host/radiod.py` (rtl_tcp + numpy/scipy, RDS testado com sinal sintético e real) e
+  `host/radio.py` (processo, SDR ocupado, varrimento, lista de Lisboa).
+- **Desempenho (0.18.5, medido com `{"t":"perf"}` e `{"t":"mem"}`, que agora traz o tempo de CPU por tarefa):**
+  boxes de ecrã inteiro (Rádio, SNN, Varanda, relógio) a ~15 fps com os dois núcleos a 80–99%; o custo maior é o
+  refresco do LVGL do canvas inteiro (~60 ms por quadro), não o desenho. Tela inicial acesa ~35% (o letreiro dos
+  textos corre a 15 Hz e pára com o ecrã escurecido ou fora da tela inicial). Interna: ~61 KB livres, maior bloco
+  47 KB; o mínimo (7,8 KB, e 36 B de DMA) é no arranque do Wi-Fi. PSRAM: 3–5 MB livres. Sem falhas de reserva.
 - **Memória interna (0.13.5):** a RAM interna é o recurso escasso (a PSRAM tem MB livres). Tabelas e buffers
   estáticos grandes levam `EXT_RAM_BSS_ATTR` (vão para a PSRAM; `SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`): nunca os que
   são usados por DMA, ISR ou objetos do FreeRTOS. O mDNS só está ligado enquanto procura o deckd. Stacks cortadas pela
@@ -138,6 +154,18 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   ligado, senão derruba o relay). Interruptor `relay_enabled()` (NVS "rl_en"), igual ao do dashd.
 - **"A pensar" (0.14.1):** `busy_start` no `send_tap` (spinner na camada de topo depois de 0,25 s; toques em boxes
   esperam por `screen`/`toast`, botões também por `update`; 2.º toque igual ignorado). `{"t":"busytest"}` para ver.
+- **"Sem ligação" (0.14.3):** substitui o relógio "fora de casa" (15 s sem o uConsole): ícone do Wi-Fi em pixel art
+  pelo estado (`anim_offline_draw`: sem Wi-Fi, sem redes, Wi-Fi sem uConsole), título e explicação em LVGL e o botão
+  "Escolher rede Wi-Fi" (abre `wifi_show`). Os eventos de fora de casa continuam a ser guardados no cartão.
+  `{"t":"offline","away":true}` mostra-o (testes).
+- **Varanda: quem passa (0.14.4):** avião, barco e balão de sonda com uma etiqueta sempre visível (de noite e com o
+  Romeu a dormir); um novo passa já, o mesmo repete a cada 90 s. O dashd escolhe o mais perto de casa (posição do
+  relógio) e, com a varanda aberta, não desliga o receptor ao sair da tela dele (`defer_leave`; desliga quando ela
+  fecha). Microfone: todas as janelas contam e o pico fica guardado (`audio_mic_peak_db`): palmas pelo pico.
+- **Varanda como box (0.15.0):** já não abre ao rodar o cubo para a esquerda (a direita continua a abrir o Pomodoro).
+  Abre-se pela box (dashd `type = "varanda"` → `{"t":"varanda","show":true}`), sem rotação: a cena sobe `VAR_TOP`
+  (56) linhas e em baixo fica a barra de rodapé (✕, ADS-B, AIS, Sondas → `{"t":"varanda","rx":...}`; o dashd liga o
+  receptor e responde `rx`/`rxs`). O tempo (ícone, temperatura, máx/mín) fica junto à hora. Inclinar mexe no eixo X.
 - **Emojis no texto:** como no C6 (imgfont no fallback das `deck_font_*`, imagens de 18 px na PSRAM). O registo de que
   emojis cada ecrã tem é por sessão no dashd (`Session.emoji`): os códigos privados do C6 não valem no cubo.
 - **Teclado (`input`):** `lv_keyboard` com mapas PT próprios; o `lv_keyboard_def_event_cb` é trocado por `input_kb`
