@@ -190,17 +190,16 @@ def order_items(items: list[dict], ids: list[str]) -> list[dict]:
     return sorted(items, key=lambda it: pos.get(it.get("id"), len(ids)))   # sorted é estável
 
 
-def group_uconsole(items: list[dict], ids: list[str]) -> list[dict]:
-    """Tela inicial do cubo: as boxes de ids (Partilhas, Aplicações, Serviços, Sistema, Captura, Som, Bloquear...)
-    passam para dentro de uma box "uConsole", posta onde estava a primeira delas. O resumo da box é o do Sistema."""
+def group_box(items: list[dict], ids: list[str], box: dict, summary=None) -> list[dict]:
+    """Tela inicial do cubo: as boxes de ids passam para dentro de `box` (um submenu), posta onde estava a primeira
+    delas. summary(inside) escolhe a box cujo resumo a de fora mostra."""
     inside = [next(i for i in items if i.get("id") == k) for k in ids if any(i.get("id") == k for i in items)]
     if not inside:
         return items
-    box = {"id": "uconsole", "label": "uConsole", "img": "uconsole.png",   # host/icons/uconsole.png
-           "type": "submenu", "items": inside}
-    sysn = next((i for i in inside if i.get("type") == "provider" and i.get("provider") == "system"), None)
-    if sysn:
-        box["summary_of"] = sysn
+    box = {**box, "type": "submenu", "items": inside}
+    src = summary(inside) if summary else None
+    if src:
+        box["summary_of"] = src
     out, placed = [], False
     for it in items:
         if it in inside:
@@ -210,6 +209,20 @@ def group_uconsole(items: list[dict], ids: list[str]) -> list[dict]:
             continue
         out.append(it)
     return out
+
+
+def group_uconsole(items: list[dict], ids: list[str]) -> list[dict]:
+    """Box "uConsole": Partilhas, Aplicações, Serviços, Sistema, SDR, Captura, Bloquear... O resumo é o do Sistema."""
+    return group_box(items, ids, {"id": "uconsole", "label": "uConsole", "img": "uconsole.png"},   # host/icons/
+                     lambda ins: next((i for i in ins if i.get("type") == "provider" and i.get("provider") == "system"),
+                                      None))
+
+
+def group_satelites(items: list[dict], ids: list[str]) -> list[dict]:
+    """Box "Satélites" (o satélite): dentro, o GPS com o mapa do céu (host/icons/ceu.png); o resumo é o do GPS."""
+    items = [{**i, "img": "ceu.png"} if i.get("id") == "gps" and not i.get("img") else i for i in items]
+    return group_box(items, ids, {"id": "satelites", "label": "Satélites", "img": "emoji:🛰️"},
+                     lambda ins: next((i for i in ins if i.get("type") == "provider"), None))
 
 
 class DeckMixin:
@@ -233,7 +246,8 @@ class DeckMixin:
         menu = cfg.get("menu", [])
         ids = {i.get("id") for i in menu}
         extra = [i for i in cfg.get("dock", []) if i.get("type") not in ("home", "backlight") and i.get("id") not in ids]
-        items = order_items(group_uconsole(menu + extra, d.get("uconsole", [])), d.get("order", []))
+        items = group_uconsole(menu + extra, d.get("uconsole", []))
+        items = order_items(group_satelites(items, d.get("satelites", ["gps"])), d.get("order", []))
         sess = Session(kind="deck3", emojis=True, emoji_px=18, layout="grid", dock_screens=set(), screen_off=0,
                        refresh=float(d.get("refresh", 2.0)), backlight=int(d.get("backlight", 80)), rotation=0)
         sess.root = {"id": "home", "type": "submenu", "label": d.get("title", "DashDeck³"), "items": items}
@@ -428,7 +442,7 @@ class DeckMixin:
         self.last_time = time.monotonic()
 
     def item_view(self, it: dict) -> dict:
-        if self.is_deck() and it.get("summary_of"):   # box uConsole: o resumo do Sistema (temperatura, RAM)
+        if self.is_deck() and it.get("summary_of"):   # boxes uConsole e Satélites: o resumo do Sistema / do GPS
             v = super().item_view(it)
             try:
                 v["sub"] = self.provider(it["summary_of"]).summary() or v.get("sub", "")

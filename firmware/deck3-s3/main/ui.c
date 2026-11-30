@@ -2923,27 +2923,67 @@ static void snn_mic_step(void)   // palmas: pico forte e curto (como na varanda)
     }
 }
 
+// sentidos: cada um com o seu sensor, lido aqui ~10 vezes por segundo (nível 0..1 e a leitura para mostrar)
+static bool s_snn_press;           // dedo no ecrã (Tato)
+static void snn_senses(void)
+{
+    static int64_t last;
+    static float base = -60, gbias = 6;
+    int64_t now = esp_timer_get_time();
+    if (now - last < 100000) return;
+    last = now;
+    char t[24];
+    // Audição: nível do microfone acima do ruído de fundo (que se adapta devagar)
+    float db = audio_mic_db();
+    if (db > -119) {
+        if (db < base + 6) base += (db - base) * 0.03f;
+        float lv = (db - base - 4) / 24;
+        snprintf(t, sizeof(t), "%d DB", (int)lroundf(db));
+        ANIM(snn_sense(SG_AUD, lv, t));
+    }
+    // Tato: o dedo no ecrã
+    ANIM(snn_sense(SG_TATO, s_snn_press ? 1 : 0, s_snn_press ? "DEDO NO ECRA" : "SEM TOQUE"));
+    // Equilíbrio: rotação do cubo (giroscópio, sem o desvio de repouso)
+    imu_info_t ii;
+    imu_get(&ii);
+    float gy = fabsf(ii.gx) + fabsf(ii.gy) + fabsf(ii.gz);
+    if (gy < 20) gbias += (gy - gbias) * 0.05f;
+    float rot = gy - gbias < 0 ? 0 : gy - gbias;
+    snprintf(t, sizeof(t), "%d GRAUS/S", (int)lroundf(rot));
+    ANIM(snn_sense(SG_EQ, (rot - 8) / 140, t));
+}
+
 static void snn_tick(lv_timer_t *t)
 {
     float el = (esp_timer_get_time() - s_snn_t0) / 1e6f;
     if (fr_step(&s_snn_fr, el, 0.04f)) fr_submit(&s_snn_fr, el);
     snn_mic_step();
+    snn_senses();
     if (esp_timer_get_time() - s_snn_saved > 300000000LL) snn_save_now();   // a cada 5 min
     lv_display_trigger_activity(NULL);
 }
 
 static void snn_ev(lv_event_t *e)
 {
-    if (s_snn_page != 0) return;
+    lv_event_code_t code = lv_event_get_code(e);
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
-    if (pt.y < SNN_H) ANIM(snn_touch(pt.x, pt.y));
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_snn_press = false;
+        return;
+    }
+    if (s_snn_page != 0 || pt.y >= SNN_H) return;
+    s_snn_press = true;   // o Tato sente o dedo enquanto lá estiver
+    if (code == LV_EVENT_PRESSED) ANIM(snn_touch(pt.x, pt.y));
 }
 
 void snn_imu(int ev)
 {
-    if (s_snn && ev == 2) ANIM(snn_shake());   // sacudir: espalham-se por igual
+    if (!s_snn) return;
+    if (ev == 2) ANIM(snn_shake());   // agitar: cada população espalha-se na sua zona
+    else ANIM(snn_pulse(SG_EQ, 1.0f, ev == 3 ? -1 : ev == 4 ? 1 : 0));   // batida: o lado batido do Equilíbrio
 }
+
 
 // ---- ajustes: um slider por parâmetro (valor * escala), mais o potencial e "Esquecer"
 static const struct { const char *nm; int mn, mx; float sc; } SNN_ADJ[7] = {
@@ -3105,6 +3145,7 @@ static lv_obj_t *snn_bar_btn(const char *txt, int x, int w, lv_event_cb_t cb, vo
 static void snn_hide(void)
 {
     if (!s_snn) return;
+    s_snn_press = false;
     snn_save_now();
     if (s_snn_tm) lv_timer_delete(s_snn_tm);
     s_snn_tm = NULL;
@@ -3142,6 +3183,9 @@ static void snn_show(void)
     lv_obj_remove_flag(s_snn, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_remove_flag(s_snn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_snn, snn_ev, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_snn, snn_ev, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_snn, snn_ev, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_snn, snn_ev, LV_EVENT_PRESS_LOST, NULL);
     if (!fr_open(&s_snn_fr, s_snn, W, SNN_H, snn_draw_fn)) {
         lv_obj_delete(s_snn);
         s_snn = NULL;
@@ -3304,8 +3348,9 @@ void radio_imu(int ev)
 {
     if (!s_radio) return;
     int f;
+    if (ev != 2 && ev != 3 && ev != 4) return;   // bater no topo não faz nada no Rádio
     anim_lock();
-    // bater do lado direito (ou no topo): a seguinte; do lado esquerdo: a anterior; agitar: ao acaso
+    // bater do lado direito: a seguinte; do lado esquerdo: a anterior; agitar: ao acaso
     f = ev == 2 ? radio_random() : radio_seek(ev == 3 ? -1 : 1);
     anim_unlock();
     radio_tune_send(f, true);
@@ -4312,6 +4357,8 @@ static void ui_handle_msg(const cJSON *msg, link_via_t via)
         if (s_snn && cJSON_IsNumber(pg)) snn_page(pg->valueint);
         if (s_snn && cJSON_IsTrue(cJSON_GetObjectItem(msg, "clap"))) ANIM(snn_clap());
         if (s_snn && cJSON_IsTrue(cJSON_GetObjectItem(msg, "shake"))) ANIM(snn_shake());
+        if (s_snn && cJSON_IsNumber(cJSON_GetObjectItem(msg, "knock"))) snn_imu(jint(msg, "knock", 1));   // testes
+        if (s_snn && cJSON_IsTrue(cJSON_GetObjectItem(msg, "forget"))) ANIM(snn_forget());              // testes
     }
     else if (!strcmp(t, "busytest")) busy_start("teste", NULL);   // "a pensar" como depois de um toque (testes)
     else if (!strcmp(t, "wifiui")) {   // ecrã "Redes Wi-Fi" do cubo; "pw": abre a palavra-passe dessa rede (testes)

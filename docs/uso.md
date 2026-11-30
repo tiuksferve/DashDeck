@@ -63,6 +63,8 @@ Precisa do MeshDeckWeb a correr, ligado ao nó e com `--local-api on` (ver [inst
 - Se o MeshDeckWeb estiver parado, a tela avisa e mostra um botão **Iniciar MeshDeckWeb**.
 
 ### GPS
+No DashDeck³, o GPS fica dentro da box **Satélites** da tela inicial (ícone de satélite), que mostra o resumo dele (fix e satélites); lá dentro, o GPS tem o ícone de mapa do céu.
+
 - **Fonte**, por esta ordem:
   - **MeshDeckWeb** (`/api/local/gps`), quando ele tem o GPS ao vivo: com o gpsmux do MeshDeckWeb instalado, o GPS é partilhado com o meshtasticd e chega aqui com fix, DOP e céu. Vê-se a cada pedido (cache de 1 s).
   - Se o meshtasticd está ativo e tem `GPS: SerialPath` no `/etc/meshtasticd/config.yaml` (sem gpsmux), o GPS é dele e a posição vem do nó Meshtastic, pela ponte, sem céu.
@@ -330,23 +332,36 @@ Duas páginas (swipe):
 - **DashDeck:** versão do firmware, tamanho e orientação do ecrã e o cartão SD do ESP. **Vertical**/**Horizontal** troca a orientação e **Inverter** roda 180° (para o cabo do outro lado). Pede confirmação: o ESP reinicia em cerca de 5 s e volta à mesma tela. A escolha fica gravada no uConsole (`~/.config/dashd/state.json`) e passa à frente do `rotation` do `config.toml`.
 
 ### SNN (só no DashDeck³)
-Uma rede de neurónios de impulsos a correr no próprio cubo. Cada neurónio é um ponto colorido que oscila sozinho e brilha quando dispara. O disparo empurra os vizinhos pelas ligações, que se vêem ténues, mais claras quanto mais fortes. Cada impulso percorre a ligação na cor de quem disparou. As ligações aprendem com STDP: se um neurónio dispara pouco antes de outro, a ligação entre os dois reforça; no caso contrário, enfraquece. Com o tempo, a rede sincroniza sozinha.
+Uma rede de neurónios de impulsos a correr no próprio cubo, organizada como um pequeno sistema nervoso. Cada neurónio é um ponto que brilha quando dispara. O disparo empurra os neurónios ligados, e cada impulso percorre a ligação na cor de quem disparou; entre zonas, o impulso é maior e mais lento, e vê-se a viajar. As ligações aprendem com STDP: se um neurónio dispara pouco antes de outro, a ligação entre os dois reforça; no caso contrário, enfraquece.
+
+**Populações.** Os neurónios estão em quatro grupos, cada um na sua zona do ecrã e com a sua cor:
+
+| População | Sensor | O que a faz disparar |
+|---|---|---|
+| **Audição** (azul, em cima à esquerda) | Microfone | Som acima do ruído de fundo; cada palma é uma rajada |
+| **Tato** (rosa, em cima à direita) | Ecrã | O dedo no ecrã, enquanto lá estiver; tocar numa zona também estimula os neurónios dessa zona |
+| **Equilíbrio** (âmbar, em baixo ao centro) | Acelerómetro | Rodar o cubo; uma batida dá uma rajada no lado batido (esquerdo ou direito da zona); agitar |
+| **Internos** (violeta, ao centro) | Nenhum | Oscilam sozinhos e ligam os sentidos uns aos outros |
+
+Os neurónios dos sentidos ficam calados até o seu sensor os estimular; só os internos oscilam sozinhos. Cada zona mostra o nome, a leitura do sensor (dB, toque, graus por segundo) e uma barra com o nível, e acende quando a população dispara.
+
+**Associações.** Cada sentido liga-se aos internos e, fracamente, aos outros sentidos. Quando dois sentidos disparam juntos (por exemplo, bater palmas e bater no cubo ao mesmo tempo), as ligações entre eles reforçam-se: aparece uma faixa entre as duas zonas, mais grossa e brilhante quanto mais aprendeu, com a força ao meio. As associações que não são reforçadas desvanecem-se em alguns minutos.
 
 A barra de rodapé tem três páginas:
-- **Rede:** os pontos, as ligações e os impulsos; no topo, a sincronia e os disparos por segundo.
+- **Rede:** as zonas, as faixas das associações, os pontos, as ligações e os impulsos; no topo, a sincronia, os disparos por segundo e o ritmo aprendido; em baixo, uma dica que muda a cada 7 s.
 - **Dados:**
-  - matriz de pesos, com os neurónios ordenados pela posição;
+  - matriz de pesos, com os neurónios agrupados por população (a cor de cada uma nas margens);
   - sincronia no último minuto (parâmetro de ordem de Kuramoto);
-  - processamento medido: sinapses ativas, memória dos pesos, passos por segundo e CPU;
-  - impulsos dos últimos 4 s, uma linha por neurónio.
+  - processamento medido: neurónios por população, sinapses, memória dos pesos, passos por segundo e CPU;
+  - impulsos dos últimos 4 s, uma linha por neurónio, agrupados e identificados por população.
 - **Ajustes:**
-  - neurónios (16 a 120; mudar recomeça a rede);
+  - neurónios (16 a 120; mudar recomeça a rede; 20% para cada sentido e o resto internos);
   - acoplamento, reforço e enfraquecimento STDP;
   - constante de tempo, ruído e alcance;
   - **Potencial**, que mostra uma barra por neurónio a encher até ao disparo;
   - **Esquecer o aprendido**.
 
-Tocar estimula os pontos à volta do dedo. Uma palma dá um impulso a todos; quatro ou mais palmas em ritmo ensinam esse período. Sacudir o cubo espalha os pontos por igual pela área, baralha as fases e enfraquece um pouco as ligações. Os ajustes ficam no cubo e os pesos no cartão (`deck3/snn_pesos.txt`), gravados ao fechar e a cada 5 minutos.
+Quatro ou mais palmas em ritmo ensinam esse período aos internos. Agitar o cubo espalha cada população por igual na sua zona, baralha as fases e enfraquece um pouco as ligações. Os ajustes ficam no cubo e os pesos no cartão (`deck3/snn_pesos3.txt`, com a estrutura da rede), gravados ao fechar e a cada 5 minutos.
 
 ### Rádio (só no DashDeck³)
 Rádio FM pelo RTL-SDR do uConsole, ouvido na coluna do cubo. Ao abrir a box, o dashd arranca o `radiod` (que arranca o servidor SDR `rtl_tcp`); ao fechar, pára-os e o SDR fica livre. Só funciona na rede de casa (pelo relay da Internet não há áudio).
@@ -357,6 +372,6 @@ A barra de rodapé tem **✕**, três páginas e **◀ ▶** (estação anterior
 - **Estações:** as rádios de Lisboa e as estações fortes achadas no varrimento ("Desconhecida"), com barras de sinal. As que não se ouvem onde o uConsole está ficam a cinzento. Tocar sintoniza.
 - **Sinal:** cascata do espectro, o varrimento da banda 87,5–108 MHz, e os dados técnicos (RDS, piloto estéreo, SNR, CPU do uConsole, áudio recebido e fila no cubo).
 
-Bater no lado direito do cubo (ou no topo) passa à estação seguinte, bater no lado esquerdo volta à anterior; agitar escolhe uma ao acaso. No cabeçalho ficam o estado (a tocar, a varrer, SDR ocupado), a hora e a bateria do cubo. Na primeira abertura (e depois a cada 7 dias) o rádio varre a banda (uns 4 s) para saber quais se ouvem.
+Bater no lado direito do cubo passa à estação seguinte, bater no lado esquerdo volta à anterior (bater no topo não faz nada); agitar escolhe uma ao acaso. No cabeçalho ficam o estado (a tocar, a varrer, SDR ocupado), a hora e a bateria do cubo. Na primeira abertura (e depois a cada 7 dias) o rádio varre a banda (uns 4 s) para saber quais se ouvem.
 
 Se o SDR estiver em uso (ADS-B, AIS, Sondas ou outro programa), a página Rádio diz quem o tem: dois toques em **Libertar e ouvir** param-no, e ao fechar o Rádio o receptor volta a ligar-se. A última frequência e o varrimento ficam em `~/.config/dashd/radio.json`. O RDS precisa de sinal forte (com a antena pequena, só nas estações mais fortes).

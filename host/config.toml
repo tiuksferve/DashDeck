@@ -43,8 +43,10 @@ off = 300            # apaga após N s; um toque, um botão ou agitar o cubo aco
 # Box "uConsole" na tela inicial do cubo: estas boxes (do menu e do dock) passam para dentro dela, que mostra
 # o resumo do Sistema (temperatura e RAM). O DashDeck (C6) não muda.
 uconsole = ["shares", "apps", "services", "system", "sdr", "shot", "console", "lock"]
+# Box "Satélites" (ícone de satélite; o GPS lá dentro tem o mapa do céu): o mesmo para estas boxes; o resumo é o do GPS.
+satelites = ["gps"]
 # Ordem das boxes na tela inicial do cubo (ids; as que faltarem ficam no fim, pela ordem do menu). O C6 não muda.
-order = ["aio", "config", "net", "uconsole", "mesh", "radio", "gps", "adsb", "ais", "sonde", "camera", "stocks", "relogio",
+order = ["aio", "config", "net", "uconsole", "mesh", "radio", "satelites", "adsb", "ais", "sonde", "camera", "stocks", "relogio",
          "varanda", "snn", "notif"]
 
 # Botões do DashDeck³: <botão>_<gesto> = ação
