@@ -255,8 +255,10 @@ bool audio_handle(const cJSON *msg)
                 audio_tone(cJSON_GetArrayItem(it, 0)->valueint, cJSON_GetArrayItem(it, 1)->valueint, vol);
             }
         }
+    } else if (strcmp(t, "stream") == 0) {   // áudio contínuo pedido pelo dashd (Tracker de satélites)
+        audio_stream(cJSON_IsTrue(cJSON_GetObjectItem(msg, "on")));
     } else if (strcmp(t, "vol") == 0) {
-        s_vol = num(msg, "v", s_vol);
+        s_vol = num(msg, "v", s_vol) + num(msg, "d", 0);   // "d": passo relativo
         if (s_vol < 0) s_vol = 0;
         if (s_vol > 100) s_vol = 100;
         if (s_spk) esp_codec_dev_set_out_vol(s_spk, s_vol);

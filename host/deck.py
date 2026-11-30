@@ -219,10 +219,12 @@ def group_uconsole(items: list[dict], ids: list[str]) -> list[dict]:
 
 
 def group_satelites(items: list[dict], ids: list[str]) -> list[dict]:
-    """Box "Satélites" (o satélite): dentro, o GPS com o mapa do céu (host/icons/ceu.png); o resumo é o do GPS."""
+    """Box "Satélites" (o satélite): dentro, o GPS com o mapa do céu (host/icons/ceu.png) e o Tracker; o resumo é o
+    do Tracker (próxima passagem) ou, sem ele, o do GPS."""
     items = [{**i, "img": "ceu.png"} if i.get("id") == "gps" and not i.get("img") else i for i in items]
     return group_box(items, ids, {"id": "satelites", "label": "Satélites", "img": "emoji:🛰️"},
-                     lambda ins: next((i for i in ins if i.get("type") == "provider"), None))
+                     lambda ins: next((i for i in ins if i.get("provider") == "sattrack"), None) or
+                     next((i for i in ins if i.get("type") == "provider"), None))
 
 
 class DeckMixin:
@@ -247,7 +249,7 @@ class DeckMixin:
         ids = {i.get("id") for i in menu}
         extra = [i for i in cfg.get("dock", []) if i.get("type") not in ("home", "backlight") and i.get("id") not in ids]
         items = group_uconsole(menu + extra, d.get("uconsole", []))
-        items = order_items(group_satelites(items, d.get("satelites", ["gps"])), d.get("order", []))
+        items = order_items(group_satelites(items, d.get("satelites", ["gps", "tracker"])), d.get("order", []))
         sess = Session(kind="deck3", emojis=True, emoji_px=18, layout="grid", dock_screens=set(), screen_off=0,
                        refresh=float(d.get("refresh", 2.0)), backlight=int(d.get("backlight", 80)), rotation=0)
         sess.root = {"id": "home", "type": "submenu", "label": d.get("title", "DashDeck³"), "items": items}
@@ -268,6 +270,8 @@ class DeckMixin:
         for name, cls in deckproviders.REGISTRY.items():
             if name != "system":   # o Sistema é o do providers.py (mais completo)
                 providers.REGISTRY[name] = cls
+        import sattrack
+        providers.REGISTRY["sattrack"] = sattrack.TrackerProvider   # Tracker de satélites (box Satélites)
 
     @staticmethod
     def relay_enabled() -> bool:

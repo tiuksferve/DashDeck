@@ -37,7 +37,7 @@ Os avisos (mensagens do Meshtastic, squawks, alarme) vão para os dois.
 | `refresh`, `backlight` | `2.0`, `80` | Como no `[dashd]` (o cubo guarda o último brilho escolhido) |
 | `bl_levels` | `[0, 25, 50, 75, 100]` | Níveis do botão de brilho; 0 desliga o ecrã (um toque acorda no brilho anterior, sem abrir nada; o botão segue para o nível seguinte) |
 | `uconsole` | `["shares", "apps", "services", "system", "sdr", "shot", "console", "lock"]` | Boxes (do menu e do dock) que passam para dentro de uma box "uConsole" na tela inicial do cubo, que mostra o resumo do Sistema (temperatura e RAM). `[]` deixa-as todas na tela inicial. O DashDeck (C6) não muda |
-| `satelites` | `["gps"]` | Boxes que passam para dentro de uma box "Satélites" (ícone de satélite; o GPS lá dentro tem o mapa do céu) na tela inicial do cubo, que mostra o resumo do GPS. `[]` deixa o GPS na tela inicial. O DashDeck (C6) não muda |
+| `satelites` | `["gps", "tracker"]` | Boxes que passam para dentro de uma box "Satélites" (ícone de satélite; o GPS lá dentro tem o mapa do céu) na tela inicial do cubo, que mostra o resumo do Tracker (próxima passagem) ou, sem ele, o do GPS. `[]` deixa-as na tela inicial. O DashDeck (C6) não muda |
 | `order` | `["aio", "config", "net", "uconsole", "mesh", ...]` | Ordem das boxes na tela inicial do cubo (ids, incluindo `uconsole` e `satelites`); as que não estiverem na lista ficam no fim, pela ordem do menu. O DashDeck (C6) não muda |
 | `dim`, `off` | `60`, `300` | Segundos sem toques até escurecer e até apagar (AMOLED). Mudam-se também em Config › Ecrã e som |
 
@@ -111,6 +111,18 @@ O nome e o ícone vêm do `.desktop` com o mesmo `app_id` (nome do ficheiro, `St
 
 Com `tty = ""` o dashd usa só o gpsmux e nunca abre a porta.
 
+
+### `sattrack` (só no DashDeck³)
+Tracker de satélites (box **Tracker**, dentro da box Satélites). Ver [uso.md](uso.md#tracker-de-satélites-só-no-dashdeck).
+
+| Opção | Padrão | Descrição |
+|---|---|---|
+| `min_el` | `5` | Elevação máxima mínima (graus) para uma passagem aparecer |
+| `gain` | `40` | Ganho do RTL-SDR ao ouvir (dB; `0` = automático) |
+| `ppm` | `0` | Erro do oscilador do RTL-SDR (ppm, com decimais), usado enquanto não houver calibração (card **Calibrar o SDR**) |
+| `cal_freqs` | 7 estações de Lisboa | Estações FM para a calibração (MHz ou Hz) |
+| `lat`, `lon` | — | Posição fixa. Sem elas: GPS, depois o nó Meshtastic, depois a posição do Relógio |
+| `map_style`, `map_url` | `simples` | Mapa, como nos outros providers com mapa |
 ### `adsb`
 | Opção | Padrão | Descrição |
 |---|---|---|

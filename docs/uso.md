@@ -63,7 +63,7 @@ Precisa do MeshDeckWeb a correr, ligado ao nó e com `--local-api on` (ver [inst
 - Se o MeshDeckWeb estiver parado, a tela avisa e mostra um botão **Iniciar MeshDeckWeb**.
 
 ### GPS
-No DashDeck³, o GPS fica dentro da box **Satélites** da tela inicial (ícone de satélite), que mostra o resumo dele (fix e satélites); lá dentro, o GPS tem o ícone de mapa do céu.
+No DashDeck³, o GPS fica dentro da box **Satélites** da tela inicial (ícone de satélite), junto com o [Tracker](#tracker-de-satélites-só-no-dashdeck); lá dentro, o GPS tem o ícone de mapa do céu.
 
 - **Fonte**, por esta ordem:
   - **MeshDeckWeb** (`/api/local/gps`), quando ele tem o GPS ao vivo: com o gpsmux do MeshDeckWeb instalado, o GPS é partilhado com o meshtasticd e chega aqui com fix, DOP e céu. Vê-se a cada pedido (cache de 1 s).
@@ -375,3 +375,24 @@ A barra de rodapé tem **✕**, três páginas e **◀ ▶** (estação anterior
 Bater no lado direito do cubo passa à estação seguinte, bater no lado esquerdo volta à anterior (bater no topo não faz nada); agitar escolhe uma ao acaso. No cabeçalho ficam o estado (a tocar, a varrer, SDR ocupado), a hora e a bateria do cubo. Na primeira abertura (e depois a cada 7 dias) o rádio varre a banda (uns 4 s) para saber quais se ouvem.
 
 Se o SDR estiver em uso (ADS-B, AIS, Sondas ou outro programa), a página Rádio diz quem o tem: dois toques em **Libertar e ouvir** param-no, e ao fechar o Rádio o receptor volta a ligar-se. A última frequência e o varrimento ficam em `~/.config/dashd/radio.json`. O RDS precisa de sinal forte (com a antena pequena, só nas estações mais fortes).
+
+### Tracker de satélites (só no DashDeck³)
+Dentro da box **Satélites**. Mostra que satélites passam no céu onde o uConsole está (posição do GPS; sem fix, a do nó Meshtastic ou a do Relógio) e deixa ouvi-los pelo RTL-SDR, com o som na coluna do cubo. A box Satélites mostra a próxima passagem ("ISS em 12 min", "SO-50 no céu 34°").
+
+Satélites, por esta ordem de atenção (a cor do nome diz o tipo):
+- **Estações espaciais** (âmbar): ISS e Tiangong, com a voz da tripulação, o repetidor, o APRS e o SSTV.
+- **Rádio amador** (verde): repetidores FM, transponders lineares (SSB/CW) e digipeaters.
+- **CW** (azul): satélites com baliza ou telemetria em CW.
+
+Páginas:
+- **Lista:** as passagens das próximas 24 h por ordem de início (as que estão no céu primeiro, com fundo verde e a elevação de agora), com a elevação máxima e a frequência principal. O primeiro card, **Atualizar dados**, descarrega de novo os dados (diz a idade; ficam a laranja com mais de 7 dias). O segundo, **Calibrar o SDR**, mede o erro do oscilador do RTL-SDR (ver abaixo). Tocar num satélite escolhe-o e abre a página seguinte.
+- **Satélite:** nome, tipo, altitude, velocidade, onde está agora (azimute, elevação, distância), a próxima passagem e as **frequências** (descida, modo e o que emite: voz, repetidor, transponder, baliza CW, APRS, SSTV, telemetria; a subida quando existe), com o Doppler de agora. Os botões **Ouvir** ligam o SDR nessa frequência e modo.
+- **Mapa:** o satélite, o trajeto (15 min para trás a cinzento, 45 min para a frente a amarelo) e a **área de alcance** (de onde o satélite está acima do horizonte), com a minha posição ("Eu": verde se o satélite está visível). **−** e **+** mudam o zoom.
+- **Céu:** o trajeto da passagem (atual ou próxima) no disco do céu, com as horas a que **aparece** (verde) e **se põe** (âmbar) junto às pontas, o satélite no sítio de agora e, por baixo, as horas, os azimutes, a elevação máxima e a duração.
+- **Espectro:** enquanto se ouve, a cascata à volta da frequência (a linha cinzenta é a nominal, a âmbar a que se ouve, já com o Doppler), o modo, o Doppler e o nível do canal. **−1k** e **+1k** deslocam a escuta (para percorrer a banda de um transponder), **−100** e **+100** afinam (CW e SSB) e **0** volta à frequência calculada; **Vol −**, **Vol +** e **Parar** por baixo.
+
+**Ouvir:** o dashd arranca o `satrxd.py` (com o seu próprio `rtl_sdr`; não usa nem mexe na box Rádio). O SDR fica numa frequência fixa e o Doppler é corrigido em software ao longo de toda a passagem (a curva é recalculada a cada minuto), por isso o som não tem cortes. Modos: FM estreita (voz, APRS, SSTV), USB/LSB (transponders) e CW (tom de 700 Hz); a telemetria digital ouve-se em USB. Se o SDR estiver em uso por outro receptor, o botão pede confirmação e pára-o. A receção pára ao sair do Tracker ou 2 min depois de o satélite se pôr. Só na rede de casa (pelo relay não há áudio). Com a antena pequena do uConsole, só as passagens altas se ouvem bem.
+
+**Calibrar o SDR:** o oscilador do RTL-SDR tem um erro de alguns ppm (a 437 MHz, cada ppm são ~0,44 kHz), que em CW e SSB pode tirar o sinal do canal. A calibração mede 7 estações FM fortes de Lisboa (uns 35 s, com o SDR livre) e guarda a mediana em `~/.config/dashd/sattrack.json`; o card mostra o valor e a dispersão entre estações. O `satrxd` corrige esse erro no mesmo oscilador numérico do Doppler. As estações FM também têm pequenos desvios próprios, por isso fica um resto de ±1–2 ppm: em CW/SSB, afine com **±100**. Convém calibrar com o RTL-SDR já quente.
+
+**Dados:** os elementos orbitais (TLE) vêm do CelesTrak (grupos "stations" e "amateur"; os que faltam, do SatNOGS) e os transmissores da base do SatNOGS, juntos em `~/.config/dashd/sats.json`. Descarregam-se na primeira abertura e com **Atualizar dados**; convém atualizar a cada poucos dias (os TLE envelhecem). Só saem do uConsole esses pedidos; a posição não sai. As passagens calculam-se no uConsole (SGP4), de 10 em 10 min ou quando a posição muda.

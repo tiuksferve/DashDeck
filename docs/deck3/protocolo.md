@@ -8,7 +8,7 @@ Os providers do DashDeck geram telas que o DashDeck³ já entende (`menu`, `list
 | Transporte | Formato | Uso |
 |---|---|---|
 | **Wi-Fi** (normal) | WebSocket `ws://<uConsole>:8765/deck?id=<mac>&token=<token>&fw=<versão>`, um JSON por frame de texto | Tudo |
-| **Wi-Fi, binário** | Frame binário `A` + PCM 16 bits mono a 16 kHz (100 ms) | Áudio do rádio (host → aparelho); vai direto para a fila de áudio, sem passar pela fila de mensagens. Pelo relay não há áudio |
+| **Wi-Fi, binário** | Frame binário `A` + PCM 16 bits mono a 16 kHz (100 ms) | Áudio do Rádio e do Tracker de satélites (host → aparelho); vai direto para a fila de áudio, sem passar pela fila de mensagens. Pelo relay não há áudio |
 | **USB** (reserva) | USB-Serial-JTAG, uma linha JSON por mensagem; logs do ESP como linhas `# ...` | Configurar (Wi-Fi, token, host) e depurar |
 
 As respostas do aparelho vão pelo transporte de onde chegou a última mensagem do host.
@@ -53,7 +53,8 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `wake` | — | Acende o ecrã |
 | `beep` | `f` (Hz), `ms`, `vol` | Tom no altifalante |
 | `tones` | `seq` `[[f, ms], ...]` (f = 0 é pausa), `vol` | Sequência de tons |
-| `vol` | `v` 0..100 | Volume (fica guardado no aparelho) |
+| `vol` | `v` 0..100, ou `d` (passo relativo, ex. ±10) | Volume (fica guardado no aparelho) |
+| `stream` | `on` (true/false) | Liga ou desliga a fila do áudio contínuo (frames binários `A`). O Tracker liga-a ao ouvir um satélite e desliga-a ao parar; a box Rádio liga a sua sozinha |
 | `bat?` | `n` (pontos do histórico, 120) | Pede `bat` |
 | `bat_cfg` | `icc` (mA: 100, 200, 300, 400, 500) | Corrente de carga do AXP2101 (guardada; de fábrica 25 mA). Responde `bat` |
 | `reboot` | — | Reinicia o aparelho |
@@ -101,7 +102,7 @@ Resposta: `{"t":"cfg","ok":true,"nets":[...],"state":"...","ssid","ip","host","t
 
 Ordem no ecrã: sliders → gráficos → corpo do template → botões.
 
-`plot` com `sky: true` (céu do GPS): `sats` `[[az, el, snr, rótulo, usado], ...]`; o cubo desenha o disco, os pontos cardeais, os satélites pela cor do sinal (cheios = em uso; os rótulos evitam-se) e a legenda; `msg` vai num rótulo pequeno.
+`plot` com `sky: true` (céu do GPS e do Tracker): `sats` `[[az, el, snr, rótulo, usado, cor?], ...]`; o cubo desenha o disco, os pontos cardeais, os satélites pela cor do sinal ou pela `cor` dada (cheios = em uso; os rótulos evitam-se) e a legenda (`noleg: true` tira-a); `path` `[[az, el], ...]` com `pathcol` é o trajeto de uma passagem (aro onde aparece, ponto cheio onde se põe); `texts` como no plot normal; `msg` vai num rótulo pequeno.
 
 `plot` com `live: true` (câmara): os `update` da mesma tela não apagam a imagem; um `screen` (outra tela ou página) começa limpo.
 

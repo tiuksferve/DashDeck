@@ -43,8 +43,8 @@ off = 300            # apaga após N s; um toque, um botão ou agitar o cubo aco
 # Box "uConsole" na tela inicial do cubo: estas boxes (do menu e do dock) passam para dentro dela, que mostra
 # o resumo do Sistema (temperatura e RAM). O DashDeck (C6) não muda.
 uconsole = ["shares", "apps", "services", "system", "sdr", "shot", "console", "lock"]
-# Box "Satélites" (ícone de satélite; o GPS lá dentro tem o mapa do céu): o mesmo para estas boxes; o resumo é o do GPS.
-satelites = ["gps"]
+# Box "Satélites" (ícone de satélite): o GPS (mapa do céu) e o Tracker: o mesmo para estas boxes; o resumo é o do GPS.
+satelites = ["gps", "tracker"]
 # Ordem das boxes na tela inicial do cubo (ids; as que faltarem ficam no fim, pela ordem do menu). O C6 não muda.
 order = ["aio", "config", "net", "uconsole", "mesh", "radio", "satelites", "adsb", "ais", "sonde", "camera", "stocks", "relogio",
          "varanda", "snn", "notif"]
@@ -143,6 +143,24 @@ provider = "gps"
 # senão o dashd lê NMEA direto deste tty.
 tty = "/dev/ttyAMA0"
 baud = 9600
+
+# Tracker de satélites (só no DashDeck³, dentro da box Satélites): passagens pela posição do GPS (estações espaciais,
+# rádio amador, CW), dados, mapa com a área de alcance, céu e espectro; Ouvir liga o SDR (satrxd.py, com correção do
+# Doppler) e o som sai na coluna do cubo. Dados: CelesTrak e SatNOGS em ~/.config/dashd/sats.json (botão Atualizar).
+[[menu]]
+id = "tracker"
+label = "Tracker"
+img = "emoji:📡"
+color = "#FFB000"
+type = "provider"
+provider = "sattrack"
+devices = ["deck3"]
+min_el = 5          # passagens com elevação máxima abaixo disto não aparecem
+gain = 40           # ganho do RTL-SDR (dB; 0 = automático)
+ppm = 0             # erro do oscilador do RTL-SDR, até haver calibração (card "Calibrar o SDR" na Lista)
+# cal_freqs = [89.5, 93.2, 95.7, 97.4, 100.3, 103.4, 104.3]   # estações FM da calibração (MHz)
+# lat = 38.72      # posição fixa (sem GPS); por omissão: GPS, depois Meshtastic, depois a do Relógio
+# lon = -9.14
 
 [[menu]]
 id = "adsb"

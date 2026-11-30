@@ -369,6 +369,27 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
     text(&layer, "S", cx, cy + R - 13, 20, sub, LV_TEXT_ALIGN_CENTER);
     text(&layer, "E", cx + R - 13, cy, 20, sub, LV_TEXT_ALIGN_CENTER);
     text(&layer, "W", cx - R + 14, cy, 24, sub, LV_TEXT_ALIGN_CENTER);
+    // trajeto ("path": [[az, el], ...], cor em "pathcol"): a passagem de um satélite (Tracker), com as pontas marcadas
+    {
+        const cJSON *pp = cJSON_GetObjectItemCaseSensitive(p, "path"), *pv;
+        lv_color_t pc = col(jstr(p, "pathcol"), C_ACCENT);
+        int32_t lx = 0, ly = 0, fx = 0, fy = 0, k = 0;
+        cJSON_ArrayForEach(pv, pp) {
+            const cJSON *ja = cJSON_GetArrayItem(pv, 0), *je = cJSON_GetArrayItem(pv, 1);
+            if (!cJSON_IsNumber(ja) || !cJSON_IsNumber(je)) continue;
+            float el = (float)je->valuedouble, az = (float)ja->valuedouble * (float)M_PI / 180.0f;
+            el = el < 0 ? 0 : el > 90 ? 90 : el;
+            float rr = (90 - el) / 90 * (R - 14);
+            int32_t x = cx + (int32_t)lroundf(rr * sinf(az)), y = cy - (int32_t)lroundf(rr * cosf(az));
+            if (k) line(&layer, lx, ly, x, y, pc, 3);
+            else fx = x, fy = y;
+            lx = x, ly = y, k++;
+        }
+        if (k > 1) {
+            dot(&layer, fx, fy, 6, pc, false, 2);   // aparece (aro)
+            dot(&layer, lx, ly, 6, pc, true, 0);    // põe-se (cheio)
+        }
+    }
     // satélites: posições primeiro (os rótulos evitam os pontos e os outros rótulos), depois o desenho
     enum { SKY_MAX = 40 };
     EXT_RAM_BSS_ATTR static struct { int16_t x, y, lx, ly; } sp[SKY_MAX];
@@ -416,7 +437,9 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
             bool used = cJSON_IsTrue(ju) || (cJSON_IsNumber(ju) && ju->valueint);
             if (used != (pass == 1)) continue;
             int32_t x = sp[i].x, y = sp[i].y;
-            lv_color_t c = lv_color_hex(snr_col(cJSON_IsNumber(jsn) ? jsn->valueint : 0));
+            const cJSON *jcol = cJSON_GetArrayItem(st, 5);   // cor própria (Tracker) em vez da do sinal
+            lv_color_t c = cJSON_IsString(jcol) ? col(jcol->valuestring, C_TEXT)
+                                                : lv_color_hex(snr_col(cJSON_IsNumber(jsn) ? jsn->valueint : 0));
             if (used) {
                 dot(&layer, x, y, 10, lv_color_hex(0x0B1622), true, 0);   // aro escuro: separa dos vizinhos
                 dot(&layer, x, y, 8, c, true, 0);
@@ -427,18 +450,33 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
                 text(&layer, jl->valuestring, sp[i].lx, sp[i].ly, 50, used ? lv_color_hex(C_TEXT) : sub, LV_TEXT_ALIGN_CENTER);
         }
     }
-    // legenda (cantos de baixo, fora do disco)
+    // legenda (cantos de baixo, fora do disco); "noleg": sem ela
     static const struct { uint32_t c; const char *t; } LEG[] = {{0x3FB950, "30+"}, {0xD29922, "20+"}, {0xF85149, "<20"}};
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3 && !jbool(p, "noleg", false); i++) {
         int32_t y = h - 12 - (2 - i) * 22;
         dot(&layer, 8, y, 5, lv_color_hex(LEG[i].c), true, 0);
         text(&layer, LEG[i].t, 18, y, 40, sub, LV_TEXT_ALIGN_LEFT);
     }
-    text(&layer, "dB", 4, h - 12 - 3 * 22, 30, sub, LV_TEXT_ALIGN_LEFT);
-    dot(&layer, w - 44, h - 34, 6, lv_color_hex(C_TEXT), true, 0);
-    text(&layer, "uso", w - 34, h - 34, 40, sub, LV_TEXT_ALIGN_LEFT);
-    dot(&layer, w - 44, h - 12, 5, sub, false, 2);
-    text(&layer, "sem", w - 34, h - 12, 40, sub, LV_TEXT_ALIGN_LEFT);
+    if (!jbool(p, "noleg", false)) {
+        text(&layer, "dB", 4, h - 12 - 3 * 22, 30, sub, LV_TEXT_ALIGN_LEFT);
+        dot(&layer, w - 44, h - 34, 6, lv_color_hex(C_TEXT), true, 0);
+        text(&layer, "uso", w - 34, h - 34, 40, sub, LV_TEXT_ALIGN_LEFT);
+        dot(&layer, w - 44, h - 12, 5, sub, false, 2);
+        text(&layer, "sem", w - 34, h - 12, 40, sub, LV_TEXT_ALIGN_LEFT);
+    }
+    // textos soltos: [x, y, cor, texto, "l|c|r"] (Tracker: horas a que aparece e se põe)
+    {
+        const cJSON *tx;
+        cJSON_ArrayForEach(tx, cJSON_GetObjectItemCaseSensitive(p, "texts")) {
+            const cJSON *jx = cJSON_GetArrayItem(tx, 0), *jy = cJSON_GetArrayItem(tx, 1), *jt = cJSON_GetArrayItem(tx, 3);
+            if (!cJSON_IsNumber(jx) || !cJSON_IsNumber(jy) || !cJSON_IsString(jt)) continue;
+            const cJSON *jc = cJSON_GetArrayItem(tx, 2), *ja = cJSON_GetArrayItem(tx, 4);
+            const char *al = cJSON_IsString(ja) ? ja->valuestring : "l";
+            text(&layer, jt->valuestring, (int32_t)jx->valuedouble, (int32_t)jy->valuedouble, 110,
+                 col(cJSON_IsString(jc) ? jc->valuestring : NULL, C_SUB),
+                 al[0] == 'c' ? LV_TEXT_ALIGN_CENTER : al[0] == 'r' ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
+        }
+    }
     const char *msg = jstr(p, "msg");
     if (msg && msg[0]) {   // aviso num rótulo por baixo do centro (o disco continua à vista)
         lv_draw_rect_dsc_t bgd;

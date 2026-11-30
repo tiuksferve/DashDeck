@@ -124,6 +124,11 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   estica/encolhe ±1 amostra em 256 para a fila ficar à volta disso (relógios do SDR e do I2S diferentes); os tons
   têm prioridade. No uConsole, `host/radiod.py` (rtl_tcp + numpy/scipy, RDS testado com sinal sintético e real) e
   `host/radio.py` (processo, SDR ocupado, varrimento, lista de Lisboa).
+- **Tracker de satélites (0.20.0):** tudo no host (`host/sattrack.py`: dados CelesTrak/SatNOGS, SGP4 em vetor com
+  TEME→ECEF próprio, porque o skyfield do Debian não funciona com o numpy 2 do `~/.local`; `host/satrxd.py`: rtl_sdr
+  + Doppler por oscilador numérico, NFM/USB/LSB/CW). No cubo só mudou: `{"t":"stream","on"}` liga a fila de áudio
+  (sem passar pela box Rádio), `{"t":"vol","d"}` relativo, e o céu do `plot.c` ganhou `path`, cor por satélite,
+  `texts` e `noleg`. A cascata é um JPEG no canvas `live` (o mesmo caminho da câmara).
 - **Desempenho (0.18.5, medido com `{"t":"perf"}` e `{"t":"mem"}`, que agora traz o tempo de CPU por tarefa):**
   boxes de ecrã inteiro (Rádio, SNN, Varanda, relógio) a ~15 fps com os dois núcleos a 80–99%; o custo maior é o
   refresco do LVGL do canvas inteiro (~60 ms por quadro), não o desenho. Tela inicial acesa ~35% (o letreiro dos
