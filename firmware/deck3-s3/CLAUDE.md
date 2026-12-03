@@ -129,6 +129,18 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   + Doppler por oscilador numérico, NFM/USB/LSB/CW). No cubo só mudou: `{"t":"stream","on"}` liga a fila de áudio
   (sem passar pela box Rádio), `{"t":"vol","d"}` relativo, e o céu do `plot.c` ganhou `path`, cor por satélite,
   `texts` e `noleg`. A cascata é um JPEG no canvas `live` (o mesmo caminho da câmara).
+- **Áudio contínuo (0.21.8):** a tarefa `tone` passou a prioridade 10 (com 4, a descodificação dos JPEG da cascata
+  atrasava a escrita no I2S e o som picotava sem a fila esvaziar); `{"t":"stream","ms"}` muda a fila alvo (Tracker
+  600 ms, Rádio 300). `stats` traz `aq` (fila, ms) e `au` (falhas).
+- **Labirinto (0.22.0):** `maze.c` (geração por backtracker, física da bola com colisão círculo-retângulo em
+  sub-passos, desenho 16 bits sobre um fundo pré-desenhado) + secção no `ui.c` (física a cada 15 ms com a aceleração
+  filtrada; nível = média de 20 leituras, porque uma leitura solta com um pico deixava a bola a deslizar). Eixos do IMU:
+  +x direita, +y cima, +z para fora do ecrã. Com o Labirinto aberto, `ui_orient` e `ui_imu_event` não fazem nada.
+- **Jogos (0.23.0):** estrutura comum em `games.h` (`game_t`: start/step/draw/status; `game_in_t`: inclinação desde
+  o nível, giroscópio, microfone com ruído de fundo, batidas, toque) e `gfx.h` (desenho RGB565 inline). A secção
+  "Jogos" do `ui.c` serve os quatro (`maze.c`, `rocket.c`, `rhythm.c`, `fishing.c`): ecrã inteiro, barra, física a
+  15 ms, `audio_mic_local` só nos que usam o microfone. Com um jogo aberto, as batidas do IMU vão para o jogo.
+  Ritmo (0.23.2): três pistas (pancada esquerda, toque, pancada direita); as palmas saíram (difícil coordenar).
 - **Desempenho (0.18.5, medido com `{"t":"perf"}` e `{"t":"mem"}`, que agora traz o tempo de CPU por tarefa):**
   boxes de ecrã inteiro (Rádio, SNN, Varanda, relógio) a ~15 fps com os dois núcleos a 80–99%; o custo maior é o
   refresco do LVGL do canvas inteiro (~60 ms por quadro), não o desenho. Tela inicial acesa ~35% (o letreiro dos

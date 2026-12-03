@@ -321,9 +321,11 @@ static void dot(lv_layer_t *layer, int32_t x, int32_t y, int32_t r, lv_color_t c
 
 static void draw_sky(const cJSON *p, int32_t w, int32_t h)
 {
-    const int32_t cx = w / 2, cy = h / 2, R = (w < h ? w : h) / 2 - 4;
+    // canvas mais alto do que largo (GPS no cubo): o disco fica em cima e a legenda numa linha por baixo dele
+    const bool tall = h >= w + 40;
+    const int32_t cx = w / 2, cy = tall ? w / 2 : h / 2, R = (tall || w < h ? w : h) / 2 - 4;
     // fundo: disco com um gradiente suave (mais claro junto ao horizonte)
-    const uint16_t out = rgb565(C_PLOT_BG);
+    const uint16_t out = rgb565(tall ? 0x000000 : C_PLOT_BG);
     for (int32_t y = 0; y < h; y++) {
         for (int32_t x = 0; x < w; x++) {
             int32_t dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
@@ -369,10 +371,32 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
     text(&layer, "S", cx, cy + R - 13, 20, sub, LV_TEXT_ALIGN_CENTER);
     text(&layer, "E", cx + R - 13, cy, 20, sub, LV_TEXT_ALIGN_CENTER);
     text(&layer, "W", cx - R + 14, cy, 24, sub, LV_TEXT_ALIGN_CENTER);
+    // outros trajetos ("paths": [[cor, [[az, el], ...]], ...]): finos e sem pontas, por baixo do principal (Tracker:
+    // os satélites que estão no céu mas não foram escolhidos)
+    {
+        const cJSON *g;
+        cJSON_ArrayForEach(g, cJSON_GetObjectItemCaseSensitive(p, "paths")) {
+            lv_color_t gc = col(cJSON_GetStringValue(cJSON_GetArrayItem(g, 0)), C_SUB);
+            const cJSON *pv;
+            int32_t lx = 0, ly = 0, k = 0;
+            cJSON_ArrayForEach(pv, cJSON_GetArrayItem(g, 1)) {
+                const cJSON *ja = cJSON_GetArrayItem(pv, 0), *je = cJSON_GetArrayItem(pv, 1);
+                if (!cJSON_IsNumber(ja) || !cJSON_IsNumber(je)) continue;
+                float el = (float)je->valuedouble, az = (float)ja->valuedouble * (float)M_PI / 180.0f;
+                el = el < 0 ? 0 : el > 90 ? 90 : el;
+                float rr = (90 - el) / 90 * (R - 14);
+                int32_t x = cx + (int32_t)lroundf(rr * sinf(az)), y = cy - (int32_t)lroundf(rr * cosf(az));
+                if (k) line(&layer, lx, ly, x, y, gc, 2);
+                lx = x, ly = y, k++;
+            }
+        }
+    }
     // trajeto ("path": [[az, el], ...], cor em "pathcol"): a passagem de um satélite (Tracker), com as pontas marcadas
     {
         const cJSON *pp = cJSON_GetObjectItemCaseSensitive(p, "path"), *pv;
         lv_color_t pc = col(jstr(p, "pathcol"), C_ACCENT);
+        enum { SKY_PATH_N = 200 };
+        EXT_RAM_BSS_ATTR static int16_t px_[SKY_PATH_N], py_[SKY_PATH_N];
         int32_t lx = 0, ly = 0, fx = 0, fy = 0, k = 0;
         cJSON_ArrayForEach(pv, pp) {
             const cJSON *ja = cJSON_GetArrayItem(pv, 0), *je = cJSON_GetArrayItem(pv, 1);
@@ -383,7 +407,22 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
             int32_t x = cx + (int32_t)lroundf(rr * sinf(az)), y = cy - (int32_t)lroundf(rr * cosf(az));
             if (k) line(&layer, lx, ly, x, y, pc, 3);
             else fx = x, fy = y;
+            if (k < SKY_PATH_N) px_[k] = (int16_t)x, py_[k] = (int16_t)y;
             lx = x, ly = y, k++;
+        }
+        // setas do sentido da passagem a 1/4, 1/2 e 3/4 do trajeto
+        int np_ = k < SKY_PATH_N ? k : SKY_PATH_N;
+        for (int q = 1; q <= 3 && np_ > 8; q++) {
+            int i = np_ * q / 4;
+            float dx = px_[i + 2 < np_ ? i + 2 : np_ - 1] - px_[i - 2], dy = py_[i + 2 < np_ ? i + 2 : np_ - 1] - py_[i - 2];
+            float d = sqrtf(dx * dx + dy * dy);
+            if (d < 1) continue;
+            dx /= d, dy /= d;
+            const float L = 11, cs = -0.866f, sn = 0.5f;   // pernas a ±150° do sentido
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                float ex = dx * cs - sgn * dy * sn, ey = sgn * dx * sn + dy * cs;
+                line(&layer, px_[i], py_[i], px_[i] + (int32_t)lroundf(L * ex), py_[i] + (int32_t)lroundf(L * ey), pc, 3);
+            }
         }
         if (k > 1) {
             dot(&layer, fx, fy, 6, pc, false, 2);   // aparece (aro)
@@ -447,17 +486,40 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
                 dot(&layer, x, y, 7, c, false, 2);
             }
             if (cJSON_IsString(jl) && jl->valuestring[0])
-                text(&layer, jl->valuestring, sp[i].lx, sp[i].ly, 50, used ? lv_color_hex(C_TEXT) : sub, LV_TEXT_ALIGN_CENTER);
+                text(&layer, jl->valuestring, sp[i].lx, sp[i].ly, 70, used ? lv_color_hex(C_TEXT) : sub, LV_TEXT_ALIGN_CENTER);
         }
     }
     // legenda (cantos de baixo, fora do disco); "noleg": sem ela
     static const struct { uint32_t c; const char *t; } LEG[] = {{0x3FB950, "30+"}, {0xD29922, "20+"}, {0xF85149, "<20"}};
-    for (int i = 0; i < 3 && !jbool(p, "noleg", false); i++) {
+    // canvas alto: por baixo do disco, um cartão com dados em colunas ("info": [[chave, valor, cor?], ...], até 3)
+    const cJSON *info = cJSON_GetObjectItemCaseSensitive(p, "info");
+    int ni = cJSON_GetArraySize(info);
+    if (tall && ni > 0) {
+        if (ni > 3) ni = 3;
+        const int32_t y0 = 2 * R + 14, ch = h - y0 - 2;
+        lv_draw_rect_dsc_t cd;
+        lv_draw_rect_dsc_init(&cd);
+        cd.bg_color = lv_color_hex(0x10151C);
+        cd.bg_opa = LV_OPA_COVER;
+        cd.radius = 16;
+        lv_area_t ca = {0, y0, w - 1, y0 + ch - 1};
+        lv_draw_rect(&layer, &cd, &ca);
+        const int32_t colw = (w - 16) / ni;
+        for (int i = 0; i < ni; i++) {
+            const cJSON *e = cJSON_GetArrayItem(info, i);
+            const char *k = cJSON_GetStringValue(cJSON_GetArrayItem(e, 0)), *v = cJSON_GetStringValue(cJSON_GetArrayItem(e, 1));
+            const char *c = cJSON_GetStringValue(cJSON_GetArrayItem(e, 2));
+            int32_t x = 14 + i * colw;
+            if (k) text(&layer, k, x, y0 + 20, colw - 6, sub, LV_TEXT_ALIGN_LEFT);
+            if (v) text(&layer, v, x, y0 + ch - 22, colw - 6, col(c, C_TEXT), LV_TEXT_ALIGN_LEFT);
+        }
+    }
+    for (int i = 0; i < 3 && !tall && !jbool(p, "noleg", false); i++) {
         int32_t y = h - 12 - (2 - i) * 22;
         dot(&layer, 8, y, 5, lv_color_hex(LEG[i].c), true, 0);
         text(&layer, LEG[i].t, 18, y, 40, sub, LV_TEXT_ALIGN_LEFT);
     }
-    if (!jbool(p, "noleg", false)) {
+    if (!tall && !jbool(p, "noleg", false)) {
         text(&layer, "dB", 4, h - 12 - 3 * 22, 30, sub, LV_TEXT_ALIGN_LEFT);
         dot(&layer, w - 44, h - 34, 6, lv_color_hex(C_TEXT), true, 0);
         text(&layer, "uso", w - 34, h - 34, 40, sub, LV_TEXT_ALIGN_LEFT);

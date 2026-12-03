@@ -12,6 +12,7 @@
 #              Serviços com o mesmo "group" são exclusivos: ligar um pára os outros (ex.: um só SDR).
 #   provider — tela com dados ao vivo (provider = system | gps | adsb | ais | mesh | clock | aio | sdr | net | console | windows | camera | stocks)
 #   text     — tela de texto fixo
+#   varanda, snn, radio, game — só no DashDeck³: boxes em ecrã inteiro no cubo (game = labirinto | foguete | ritmo | pesca)
 #   home     — volta ao menu inicial
 #   backlight — alterna o brilho (levels = [25, 50, 75, 100])
 # img: imagem no lugar do ícone — "emoji:✈", um nome do tema de ícones ou um caminho .png/.svg
@@ -47,7 +48,7 @@ uconsole = ["shares", "apps", "services", "system", "sdr", "shot", "console", "l
 satelites = ["gps", "tracker"]
 # Ordem das boxes na tela inicial do cubo (ids; as que faltarem ficam no fim, pela ordem do menu). O C6 não muda.
 order = ["aio", "config", "net", "uconsole", "mesh", "radio", "satelites", "adsb", "ais", "sonde", "camera", "stocks", "relogio",
-         "varanda", "snn", "notif"]
+         "varanda", "jogos", "snn", "notif"]
 
 # Botões do DashDeck³: <botão>_<gesto> = ação
 #   botões: boot (BOOT), user (IO18), pwr (PWR, pelo AXP2101; o toque longo de vários segundos desliga)
@@ -252,6 +253,55 @@ type = "varanda"
 devices = ["deck3"]
 # Varanda do Romeu no cubo. Barra de rodapé: ✕ fecha; ADS-B, AIS e Sondas ligam esse receptor (o SDR é um só) e a
 # varanda mostra o mais perto de casa com uma pequena info; o receptor desliga-se ao fechar a varanda.
+
+# Jogos (só no DashDeck³): jogos que correm no próprio cubo (barra: ✕, Novo, Nivelar e o estado; recordes no cubo).
+[[menu]]
+id = "jogos"
+label = "Jogos"
+img = "jogos.png"                  # comando de 16 bits (host/icons)
+color = "#8C7BC4"
+type = "submenu"
+devices = ["deck3"]
+
+  # Labirinto: inclinar o cubo guia a bola (IMU) por um labirinto de 20x20 gerado ao acaso até ao portal.
+  [[menu.items]]
+  id = "labirinto"
+  label = "Labirinto"
+  img = "labirinto.png"
+  color = "#FFD24A"
+  type = "game"
+  game = "labirinto"
+  devices = ["deck3"]
+
+  # Foguete: soprar (microfone) liga o motor, inclinar desvia; subir o mais alto possível numa caverna sem fim.
+  [[menu.items]]
+  id = "foguete"
+  label = "Foguete"
+  img = "foguete.png"
+  color = "#E5534B"
+  type = "game"
+  game = "foguete"
+  devices = ["deck3"]
+
+  # Ritmo: notas em quatro pistas: batida no lado esquerdo, palma (microfone), toque no ecrã, batida no lado direito.
+  [[menu.items]]
+  id = "ritmo"
+  label = "Ritmo"
+  img = "ritmo.png"
+  color = "#FF6FB8"
+  type = "game"
+  game = "ritmo"
+  devices = ["deck3"]
+
+  # Pesca: lançar com um movimento do cubo, assobiar atrai os peixes, puxar e enrolar a rodar o dedo no ecrã.
+  [[menu.items]]
+  id = "pesca"
+  label = "Pesca"
+  img = "pesca.png"
+  color = "#5EB4E8"
+  type = "game"
+  game = "pesca"
+  devices = ["deck3"]
 
 [[menu]]
 id = "snn"

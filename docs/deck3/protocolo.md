@@ -41,6 +41,7 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `clkzone` | `v` (zona `CZ_*` de `anim.h`) | Simula um toque no temporizador ou no alarme do cubo (testes) |
 | `varanda` | `wx` (`rain` `storm` `snow` ou ""), `sun` ([nascer, pôr] em minutos), `planes` ([{`id`, `alt` m, `dist` km}]), `boats` ([{`name`, `dist` milhas}]), `sondes` ([{`id`, `alt` m, `dist` km}]; só voos ao vivo); as três listas vão sempre (vazias = deixou de haver), `reload` (imagens novas no cartão); testes: `show` (true/false), `mode` (`day` `dusk` `night` `storm` `auto`), `ev` (`knock` `shake` `clap` `noise` `charge` `pet`) | Varanda do Romeu: abre-se pela box da tela inicial (`type = "varanda"`; o dashd manda `show: true`). `temp`, `tmax`, `tmin`, `icon` (0 limpo, 1 nuvens, 2 chuva, 3 trovoada, 4 neve) para o tempo junto ao relógio; `rx` (`adsb` `ais` `sonde` ou "") e `rxs` (texto) realçam o receptor na barra de rodapé. O cubo pede um receptor com `{"t":"varanda","rx":"adsb"}` (botões da barra); o dashd liga-o e desliga-o quando a varanda fecha. O dashd manda os dados a cada 8 s enquanto está aberta; o cubo avisa com `{"t":"varanda","open":"1"}` (`"need":"1"` se faltarem as imagens) e `"open":"0"` ao fechar |
 | `radio` | `show` (true/false); `list` `[[décimas de MHz, nome, estilo, cor, dB]]` (dB -1 = não se ouve), `scanned`, `band` (varrimento: um byte por 100 kHz de 87,5 a 108, dB×4, base64); `state` (`conn` `play` `scan` `busy` `err`), `f` (décimas; com `set` o cubo adota-a), `snr`, `sig` (0..1), `st` (piloto estéreo), `rds`, `ps`, `rt`, `pi`, `spec` (96 bytes, ±512 kHz, base64), `cpu`, `p` (progresso do varrimento), `who` (quem tem o SDR), `msg` (erro); testes: `page`, `tap` (`drag:<décimas>`) | Box Rádio (`type = "radio"`; o dashd manda `show: true`). O áudio vem nos frames binários `A` |
+| `game` | `show` (`labirinto` `foguete` `ritmo` `pesca`, ou false); testes: `new` (outra partida), `knock` (batida simulada: 1 topo, 3 esquerda, 4 direita, 2 agitar) | Jogos (`type = "game"`, `game = ...`; o dashd manda `show` com o jogo). Correm todos no cubo (`games.h`: Labirinto, Foguete, Ritmo, Pesca); o cubo avisa com `{"t":"game","open":<jogo>}` e `"0"` ao fechar. Recordes na NVS: `mz_best` (centésimos), `rk_best` (m), `rt_best` (pontos), `fs_mask` e `fs_n` (espécies e total de peixes) |
 | `snn` | `show` (true/false), `page` (0 Rede, 1 Dados, 2 Ajustes); testes: `clap`, `shake`, `forget` (true), `knock` (1 topo, 3 lado esquerdo, 4 direito) | Box SNN (`type = "snn"`; o dashd manda `show: true`). A rede corre toda no cubo, em populações (Audição, Tato, Equilíbrio e Internos): parâmetros no NVS (`snn_*`), pesos e a semente da estrutura no cartão (`deck3/snn_pesos3.txt`, gravados ao fechar e a cada 5 min) |
 | `perf` | — | Desempenho do ecrã desde o pedido anterior: responde `{"t":"perf","fps","refr_ms","draw_ms","wait_ms","secs"}` (testes) |
 | `mem` | — | Memória e stacks: responde `{"t":"mem","int","dma","psram"` (cada um `[livre, maior bloco, mínimo de sempre]`) `"tasks"` (`[nome, folga mínima da stack em bytes, stack na PSRAM]`), `"marks"` (`[fase, ms, livre, mínimo até aí, maior bloco]`: fases do arranque e cada descida do mínimo com o contexto, ex. `screen@13`) e `"fail"` (reservas falhadas: `n`, `size`, `caps`, `fn`); responde mesmo com o LVGL ocupado (diagnóstico) |
@@ -54,7 +55,7 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `beep` | `f` (Hz), `ms`, `vol` | Tom no altifalante |
 | `tones` | `seq` `[[f, ms], ...]` (f = 0 é pausa), `vol` | Sequência de tons |
 | `vol` | `v` 0..100, ou `d` (passo relativo, ex. ±10) | Volume (fica guardado no aparelho) |
-| `stream` | `on` (true/false) | Liga ou desliga a fila do áudio contínuo (frames binários `A`). O Tracker liga-a ao ouvir um satélite e desliga-a ao parar; a box Rádio liga a sua sozinha |
+| `stream` | `on` (true/false), `ms` (fila alvo, 100–800; por omissão 300) | Liga ou desliga a fila do áudio contínuo (frames binários `A`). O Tracker liga-a ao ouvir um satélite e desliga-a ao parar; a box Rádio liga a sua sozinha |
 | `bat?` | `n` (pontos do histórico, 120) | Pede `bat` |
 | `bat_cfg` | `icc` (mA: 100, 200, 300, 400, 500) | Corrente de carga do AXP2101 (guardada; de fábrica 25 mA). Responde `bat` |
 | `reboot` | — | Reinicia o aparelho |
@@ -62,6 +63,7 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `sd?` | — | Pede `sd` |
 | `ls` | `path` (relativo a `deck3/`) | Lista uma pasta do cartão; responde `ls` |
 | `file` | `path`, `data` (base64), `append` | Escreve no cartão (`deckctl.py put` parte os ficheiros em pedaços de 3 KB); responde `file` |
+| `get` | `path`, `off`, `len` (até 4096) | Lê um pedaço de um ficheiro do cartão; responde `get` (`ok`, `path`, `off`, `size`, `data` em base64, `eof`). O `host/deck3sd.py` usa-o para copiar a pasta `deck3/` |
 | `rm` | `path` | Apaga um ficheiro ou pasta vazia; responde `rm` |
 | `mic` | `hz` (0 = parar) | Liga o envio do nível do microfone |
 | `imu` | `stream` (Hz, 0 = parar), `face?` (true) | IMU ao vivo / pede a face atual |
@@ -102,7 +104,9 @@ Resposta: `{"t":"cfg","ok":true,"nets":[...],"state":"...","ssid","ip","host","t
 
 Ordem no ecrã: sliders → gráficos → corpo do template → botões.
 
-`plot` com `sky: true` (céu do GPS e do Tracker): `sats` `[[az, el, snr, rótulo, usado, cor?], ...]`; o cubo desenha o disco, os pontos cardeais, os satélites pela cor do sinal ou pela `cor` dada (cheios = em uso; os rótulos evitam-se) e a legenda (`noleg: true` tira-a); `path` `[[az, el], ...]` com `pathcol` é o trajeto de uma passagem (aro onde aparece, ponto cheio onde se põe); `texts` como no plot normal; `msg` vai num rótulo pequeno.
+`plot` com `items` (lista de cartões, como no `list`): no cubo, os cartões ficam por baixo do canvas e dos botões, e vêem-se rolando para cima (Tracker: as frequências do satélite na página Espectro).
+
+`plot` com `sky: true` (céu do GPS e do Tracker): `sats` `[[az, el, snr, rótulo, usado, cor?], ...]`; o cubo desenha o disco, os pontos cardeais, os satélites pela cor do sinal ou pela `cor` dada (cheios = em uso; os rótulos evitam-se) e a legenda (`noleg: true` tira-a); `paths` `[[cor, [[az, el], ...]], ...]` são trajetos secundários (finos, sem pontas, por baixo); `path` `[[az, el], ...]` com `pathcol` é o trajeto de uma passagem (aro onde aparece, ponto cheio onde se põe, setas do sentido a 1/4, 1/2 e 3/4); `texts` como no plot normal; `msg` vai num rótulo pequeno. Num canvas mais alto do que largo (GPS no cubo), o disco fica em cima e `info` `[[chave, valor, cor?], ...]` (até 3) vai num cartão por baixo dele; com o `plot` ao lado de `rows`, `legend` `[{"t": título, "row": bool, "items": [[cor, texto, cheio]]}]` põe cartões de legenda na coluna da direita, por baixo dos dados.
 
 `plot` com `live: true` (câmara): os `update` da mesma tela não apagam a imagem; um `screen` (outra tela ou página) começa limpo.
 
@@ -134,7 +138,7 @@ agitar) e `bat_low` que não tenham quem os ouça ficam no cartão e seguem no `
 | `mic` | `db`, `peak` (dBFS) | Com `mic` ligado |
 | `notify` | `act:"open"` | Toque no aviso |
 | `ota` | `pct` · `ok` · `err` | Progresso da atualização |
-| `stats` | `heap`, `largest`, `psram`, `uptime`, `rssi`, `bat`, `mv`, `usb` | A pedido |
+| `stats` | `heap`, `largest`, `psram`, `uptime`, `rssi`, `bat`, `mv`, `usb`, `aq` (fila do áudio contínuo, ms), `au` (falhas desde que ligou) | A pedido |
 | `cfg` | ver acima | Respostas de configuração |
 | `bat` | `pct`, `mv`, `chg`, `usb`, `bat`, `stage`, `state` (texto), `vbus`, `vsys` (mV), `temp` (°C do PMU), `icc` (mA), `cv` (mV), `up` (s), `hist` `[[idade s, %, mV, flags], ...]` (1/min, até 12 h; flags: 1 a carregar, 2 USB) | Resposta a `bat?` |
 | `offline_log` | `events` (os eventos guardados, cada um com `ts`), `last` | Ao voltar a ligar: o que aconteceu fora de casa (lotes de 40). O deckd grava em `~/.local/state/deck3/eventos-<id>.jsonl` e não executa as ações |
@@ -142,6 +146,7 @@ agitar) e `bat_low` que não tenham quem os ouça ficam no cartão e seguem no `
 | `sd` | `ok`, `name`, `total_mb`, `free_mb`, `mhz` · `err` | Resposta a `sd?` |
 | `ls` | `ok`, `path`, `items` `[[nome, bytes, pasta?], ...]` | Resposta a `ls` |
 | `file` / `rm` | `ok`, `path`, `size` · `err` | Respostas |
+| `get` | `ok`, `path`, `off`, `size`, `data`, `eof` · `err` | Resposta a `get` |
 | `wifi_scan` | `aps` `[{ssid, rssi, ch, lock, saved}]` · `err` | Resposta a `wifi` `scan` |
 | `jpgack` | `ok`, `ms` (tempo a descodificar e desenhar) | Depois do último pedaço de um `jpg` (`deckctl.py last jpgack`) |
 | `input` | `id`, `text` | ✓ no teclado de uma tela `input` (o dashd chama `on_input` do provider) |

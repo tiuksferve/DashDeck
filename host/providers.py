@@ -437,6 +437,32 @@ class MeshDeckGps:
                 for s in self._sky]
 
 
+GPS_LAST = paths.CONFIG / "gps_last.json"   # última posição com fix (para quando o GPS ainda não tem fix)
+
+
+def gps_provider(app) -> "GpsProvider | None":
+    """O provider do GPS do menu, o mesmo para os dois ecrãs. Se a box ainda não foi aberta (no cubo o GPS fica dentro
+    da box Satélites e não aparece na tela inicial), cria-o já: o Relógio, a Varanda, os mapas e o Tracker têm
+    posição pelas mesmas regras do DashDeck sem ser preciso abrir o GPS."""
+    for prov in app.providers.values():
+        if isinstance(prov, GpsProvider):
+            return prov
+    node = next((n for n in getattr(app, "cfg", {}).get("menu", []) if n.get("provider") == "gps"), None)
+    if not node:
+        return None
+    try:
+        prov = app.provider(node)
+    except Exception as e:
+        log.debug("gps_provider: %s", e)
+        return None
+    return prov if isinstance(prov, GpsProvider) else None
+
+
+def gps_position(app) -> tuple[float, float] | None:
+    g = gps_provider(app)
+    return g.position() if g else None
+
+
 class GpsProvider(Provider):
     def __init__(self, node, app):
         super().__init__(node, app)
@@ -446,6 +472,12 @@ class GpsProvider(Provider):
         self._src_t = 0.0
         self.reader = NmeaReader(self.tty, self.baud, lambda: self.source() == "tty",
                                  tcp=str(node.get("gpsmux", "127.0.0.1:10110")))
+        try:
+            d = json.loads(GPS_LAST.read_text())
+            self._last: tuple[float, float, float] | None = (float(d["lat"]), float(d["lon"]), float(d["t"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            self._last = None
+        self.reading = False
 
     def _meshdeck(self) -> MeshDeckGps | None:
         """GPS ao vivo do MeshDeckWeb, se ele o estiver a ler (gpsmux ou tty dele)."""
@@ -455,17 +487,32 @@ class GpsProvider(Provider):
         return None
 
     def source(self) -> str:
-        """'meshdeck' se o MeshDeckWeb tem o GPS ao vivo; senão 'meshtastic' se o meshtasticd
-        o está a usar; senão 'tty'. O 'meshdeck' vê-se a cada pedido (cache de 1 s); o resto
-        reavalia-se a cada 10 s."""
+        """De onde vem o GPS (o GPS usa-se sempre; só fica para o meshtasticd se ele o bloquear):
+        'meshdeck' se o MeshDeckWeb o tem ao vivo; senão 'tty' (o NmeaReader lê o gpsmux por TCP ou, sem ele, o
+        tty); 'meshtastic' só quando o meshtasticd tem o tty real aberto (SerialPath no config.yaml sem gpsmux
+        a partilhá-lo): aí a posição vem do nó, pela ponte. O 'meshdeck' vê-se a cada pedido (cache de 1 s); o
+        resto reavalia-se a cada 10 s."""
         if self._meshdeck() is not None:
             return "meshdeck"
         now = time.monotonic()
         if now - self._src_t > 10:
             path = meshtastic_gps_path()
-            self._src = "meshtastic" if path and unit_active("meshtasticd") else "tty"
+            blocked = bool(path) and unit_active("meshtasticd") and not self._gpsmux_up(path)
+            self._src = "meshtastic" if blocked else "tty"
             self._src_t = now
         return self._src
+
+    def _gpsmux_up(self, path: str | None = None) -> bool:
+        """O gpsmux está a partilhar o GPS: o meshtasticd lê o pty dele (/run/meshdeck-gps/...) e o TCP responde."""
+        tcp = str(self.node.get("gpsmux", "127.0.0.1:10110"))
+        if not tcp:
+            return False
+        host, _, port = tcp.rpartition(":")
+        try:
+            with socket.create_connection((host or "127.0.0.1", int(port)), timeout=0.5):
+                return True
+        except (OSError, ValueError):
+            return False
 
     def _live(self):
         """Leitor do modo actual com fix/céu: MeshDeckWeb ou o tty."""
@@ -496,6 +543,69 @@ class GpsProvider(Provider):
         return 2
 
     def position(self) -> tuple[float, float] | None:
+        p = self._position_now()
+        if p and (not self._last or abs(p[0] - self._last[0]) + abs(p[1] - self._last[1]) > 0.001 or
+                  time.time() - self._last[2] > 600):
+            self._last = (round(p[0], 4), round(p[1], 4), time.time())
+            try:
+                GPS_LAST.parent.mkdir(parents=True, exist_ok=True)
+                GPS_LAST.write_text(json.dumps({"lat": self._last[0], "lon": self._last[1], "t": self._last[2]}))
+            except OSError:
+                pass
+        return p
+
+    def force_read(self) -> tuple[str, str]:
+        """Botão "Ler posição" (cubo): esquece as caches (fonte, MeshDeckWeb, nó Meshtastic) e espera até 10 s por
+        um fix. Devolve o aviso (texto, nível)."""
+        self.reading = True
+        try:
+            self._src_t = 0.0
+            br = meshbridge.shared()
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 10:
+                br.gps(ttl=0)
+                br.dash(force=True)
+                self._src_t = 0.0
+                p = self._position_now()
+                if p:
+                    self.position()
+                    if self.source() == "meshtastic":
+                        return f"Posição do Meshtastic: {p[0]:.4f}, {p[1]:.4f}", "ok"
+                    f = self._live().fix
+                    return (f"Posição: {p[0]:.4f}, {p[1]:.4f} ({self._fix_label()[0]}, {f.get('used', 0)} sat)"
+                            .replace(".", ","), "ok")
+                time.sleep(1)
+            if self.source() == "meshtastic":
+                return "O nó Meshtastic ainda não tem posição", "warn"
+            r = self._live()
+            if not r.alive():
+                return "Sem dados do GPS: está ligado na AIO?", "err"
+            vis = sum(r.sats_view.values())
+            msg = f"Sem fix: {vis} satélites à vista, {r.fix.get('used', 0)} em uso"
+            if self._last:
+                msg += f" · última posição há {fmt_dur(time.time() - self._last[2])}"
+            return msg, "warn"
+        finally:
+            self.reading = False
+
+    def on_button(self, btn_id: str):
+        if btn_id == "gpsread":
+            if self.reading:
+                return ("Já a ler a posição...", "info")
+
+            def run():
+                text, level = self.force_read()
+                self.app.events.put(("toast", (text, level)))
+                self.app.events.put(("refresh", None))
+            threading.Thread(target=run, daemon=True, name="gps-read").start()
+            return ("A ler a posição (até 10 s)...", "info")
+        return None
+
+    def last_fix(self) -> tuple[float, float, float] | None:
+        """Última posição com fix (lat, lon, quando): fica em ~/.config/dashd/gps_last.json entre arranques."""
+        return self._last
+
+    def _position_now(self) -> tuple[float, float] | None:
         if self.source() == "meshtastic":
             p = meshbridge.shared().position()
             return (p[0], p[1]) if p else None
@@ -549,7 +659,11 @@ class GpsProvider(Provider):
     def _render_sky_deck(self) -> dict:
         """Céu no DashDeck³: o cubo desenha o disco ("sky") a partir de azimute, elevação e SNR; as constelações
         ficam ao lado, numa coluna estreita."""
-        plot = {"w": 300, "h": 300, "sky": True, "sats": []}
+        # 300 de largura e a altura toda: o disco em cima e a legenda em baixo, onde aparecem os avisos
+        plot = {"w": 300, "h": self.app.map_area()[1], "sky": True, "sats": [], "noleg": True,
+                # legendas na coluna da direita, por baixo dos contadores (o cubo desenha os cartões)
+                "legend": [{"t": "Sinal (dB)", "items": [["#3FB950", "30+", 1], ["#D29922", "20+", 1], ["#F85149", "<20", 1]]},
+                           {"t": "Satélite", "row": True, "items": [["#E8F0FF", "uso", 1], ["#8A97A8", "não", 0]]}]}
         out = {"tpl": "plot", "title": "GPS · Céu", "plot": plot}
         if self.source() == "meshtastic":
             plot["msg"] = "GPS do meshtasticd"
@@ -572,6 +686,15 @@ class GpsProvider(Provider):
             plot["sats"].append([d["az"], d["el"], d["snr"], f"{letter}{prn}", 1 if used else 0])
         if not plot["sats"]:
             plot["msg"] = "Nenhum satélite com sinal" if sky else "Nenhum satélite visível"
+        # por baixo do disco: fix, altitude e HDOP
+        f = r.fix
+        fix, fcol = self._fix_label()
+        alt = f"{f['alt']:.0f} m" if f.get("alt") is not None and fix != "Sem fix" else "-"
+        hd = f.get("hdop")
+        plot["info"] = [["Fix", fix, {"ok": "#3FB950", "warn": "#D29922", "err": "#F85149"}[fcol]],
+                        ["Altitude", alt],
+                        ["HDOP", f"{hd:.1f}".replace(".", ",") if hd is not None else "-",
+                         "#3FB950" if hd is not None and hd < 2 else "#D29922" if hd is not None and hd < 5 else "#F85149"]]
         used = sum(u for u, _ in per.values())
         rows = [["Em uso", f"{used} de {len(sky)}", "ok" if used >= 4 else "warn" if used else "err"]]
         for t, (u, v) in sorted(per.items()):
@@ -582,6 +705,21 @@ class GpsProvider(Provider):
     def render(self, page: int = 0) -> dict:
         if page == 1:
             return self.render_sky()
+        out = self._render_main()
+        if getattr(getattr(self.app, "session", None), "kind", "") == "deck3":   # cubo: forçar a leitura
+            if out.get("tpl") == "text":
+                out = {"tpl": "kv", "rows": [["GPS", out.get("text", "").split("\n")[0], "err"]]}
+            out["buttons"] = [{"id": "gpsread", "label": "A ler..." if self.reading else "Ler posição",
+                               "color": "#8CC8FF" if self.reading else "accent"}]
+        return out
+
+    def _last_row(self) -> list | None:
+        if not self._last or self._position_now():
+            return None
+        return ["Última posição", f"{self._last[0]:.4f}, {self._last[1]:.4f} · há {fmt_dur(time.time() - self._last[2])}",
+                "sub"]
+
+    def _render_main(self) -> dict:
         if self.source() == "meshtastic":
             # O tty é do meshtasticd; a posição do nó local vem pela ponte do MeshDeckWeb.
             br = meshbridge.shared()
@@ -600,6 +738,8 @@ class GpsProvider(Provider):
                     rows.append(["Alt", f"{pos[2]:.0f} m"])
             else:
                 rows.append(["Fix", "sem posição", "err"])
+                if self._last_row():
+                    rows.append(self._last_row())
             return {"tpl": "kv", "rows": [r if len(r) < 3 or r[2] else r[:2] for r in rows]}
         r = self._live()
         if not r.alive():
@@ -617,6 +757,8 @@ class GpsProvider(Provider):
                 rows.append(["Veloc.", f"{f['speed']:.1f} km/h"])
             if f.get("track") is not None:
                 rows.append(["Rumo", f"{f['track']:.0f}°"])
+        elif self._last_row():
+            rows.append(self._last_row())
         if f.get("hdop") is not None:
             rows.append(["HDOP", f"{f['hdop']:.1f}"])
         t = f.get("time", "")
@@ -1558,9 +1700,9 @@ class TargetMapProvider(Provider):
         st = self.station()
         if st:
             return st, self.STATION_LABEL
-        for prov in self.app.providers.values():
-            if isinstance(prov, GpsProvider) and prov.position():
-                return prov.position(), "GPS"
+        p = gps_position(self.app)
+        if p:
+            return p, "GPS"
         if with_pos:
             return (sum(t["lat"] for t in with_pos) / len(with_pos),
                     sum(t["lon"] for t in with_pos) / len(with_pos)), "média"
@@ -2603,7 +2745,7 @@ class AioProvider(Provider):
     def _info(self, feat: str) -> str:
         """Linha de informação ao vivo de cada recurso (só leituras)."""
         if feat == "GPS":
-            gps = next((p for p in self.app.providers.values() if isinstance(p, GpsProvider)), None)
+            gps = gps_provider(self.app)
             if not gps:
                 return ""
             if gps.source() == "meshtastic":
@@ -2853,9 +2995,9 @@ class ClockProvider(Provider):
     def _position(self) -> tuple[float, float] | None:
         if self.node.get("lat") is not None and self.node.get("lon") is not None:
             return float(self.node["lat"]), float(self.node["lon"])
-        for prov in self.app.providers.values():
-            if isinstance(prov, GpsProvider) and prov.position():
-                return prov.position()
+        p = gps_position(self.app)
+        if p:
+            return p
         p = meshbridge.shared().position()
         return (p[0], p[1]) if p else None
 
@@ -4527,10 +4669,7 @@ class SondeProvider(TargetMapProvider):
         return None     # centro do mapa: o GPS (base), senão a sonda
 
     def gps(self) -> tuple[float, float] | None:
-        for prov in self.app.providers.values():
-            if isinstance(prov, GpsProvider) and prov.position():
-                return prov.position()
-        return None
+        return gps_position(self.app)
 
     def color(self, t: dict) -> str:
         return self.DESC if self.flight and self.flight.burst else self.ASC

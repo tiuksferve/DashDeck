@@ -48,12 +48,15 @@ static int16_t *s_sr;
 static volatile uint32_t s_sr_w, s_sr_r;
 static volatile bool s_sr_on;
 static volatile uint32_t s_sr_bytes, s_sr_under;   // estatística (kB/s, falhas)
+static volatile uint32_t s_sr_pre = RATE * 3 / 10;   // fila alvo (amostras): 300 ms (Rádio); o Tracker pede mais
 
 void audio_stream(bool on)
 {
+    if (!on) s_sr_pre = RATE * 3 / 10;   // a próxima (ex.: a box Rádio) volta aos 300 ms
     if (on && !s_sr) s_sr = heap_caps_calloc(SR_CAP, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (on && !s_sr) return;
     s_sr_r = s_sr_w;
+    if (on && !s_sr_on) s_sr_under = 0;
     s_sr_on = on;
 }
 
@@ -71,6 +74,11 @@ void audio_stream_push(const uint8_t *pcm, size_t len)
 int audio_stream_ms(void)
 {
     return s_sr_on ? (int)((s_sr_w - s_sr_r) * 1000 / RATE) : 0;
+}
+
+uint32_t audio_stream_under(void)   // falhas (fila vazia a meio) desde que o áudio contínuo ligou
+{
+    return s_sr_under;
 }
 
 uint32_t audio_stream_bytes(void)   // bytes recebidos desde a última chamada
@@ -123,7 +131,7 @@ static void tone_task(void *arg)
         }
         uint32_t used = __atomic_load_n(&s_sr_w, __ATOMIC_ACQUIRE) - s_sr_r;
         if (!play) {
-            if (used < RATE * 3 / 10) {
+            if (used < s_sr_pre) {
                 vTaskDelay(pdMS_TO_TICKS(10));
                 continue;
             }
@@ -134,11 +142,12 @@ static void tone_task(void *arg)
             s_sr_under++;
             continue;
         }
-        if (used > RATE * 8 / 10) s_sr_r += used - RATE * 3 / 10;
+        const uint32_t pre = s_sr_pre;
+        if (used > pre * 8 / 3) s_sr_r += used - pre;   // 800 ms com o alvo de 300
         // o relógio do SDR e o do I2S não batem certo: com pouca fila estica (255 -> 256 amostras), com muita
         // encolhe (257 -> 256); 0,4%, inaudível, e a fila fica à volta dos 300 ms sem falhas nem saltos
         used = __atomic_load_n(&s_sr_w, __ATOMIC_ACQUIRE) - s_sr_r;
-        int take = used < RATE / 5 ? FRAMES - 1 : used > RATE * 9 / 20 ? FRAMES + 1 : FRAMES;
+        int take = used < pre * 2 / 3 ? FRAMES - 1 : used > pre * 3 / 2 ? FRAMES + 1 : FRAMES;
         uint32_t r = s_sr_r;
         for (int i = 0; i < FRAMES; i++) {
             float pos = (float)i * (take - 1) / (FRAMES - 1);
@@ -231,7 +240,9 @@ void audio_init(void)
         xTaskCreatePinnedToCoreWithCaps(mic_task, "mic", 4096, NULL, 3, NULL, tskNO_AFFINITY, MALLOC_CAP_SPIRAM);   // stack na PSRAM: não escreve na flash
     }
     s_tones = xQueueCreate(16, sizeof(tone_t));
-    xTaskCreatePinnedToCoreWithCaps(tone_task, "tone", 4096, NULL, 4, NULL, tskNO_AFFINITY, MALLOC_CAP_SPIRAM);   // stack na PSRAM: não escreve na flash
+    // prioridade acima do LVGL, da rede e dos quadros (4): passa quase todo o tempo à espera do I2S, mas quando tem de
+    // escrever não pode ficar atrás de um redesenho ou de um JPEG (o áudio contínuo ficava picotado)
+    xTaskCreatePinnedToCoreWithCaps(tone_task, "tone", 4096, NULL, 10, NULL, tskNO_AFFINITY, MALLOC_CAP_SPIRAM);   // stack na PSRAM: não escreve na flash
 }
 
 static int num(const cJSON *o, const char *k, int def)
@@ -256,6 +267,8 @@ bool audio_handle(const cJSON *msg)
             }
         }
     } else if (strcmp(t, "stream") == 0) {   // áudio contínuo pedido pelo dashd (Tracker de satélites)
+        int ms = num(msg, "ms", 300);           // fila alvo: mais folga para os atrasos do Wi-Fi
+        s_sr_pre = (uint32_t)(RATE * (ms < 100 ? 100 : ms > 800 ? 800 : ms) / 1000);
         audio_stream(cJSON_IsTrue(cJSON_GetObjectItem(msg, "on")));
     } else if (strcmp(t, "vol") == 0) {
         s_vol = num(msg, "v", s_vol) + num(msg, "d", 0);   // "d": passo relativo

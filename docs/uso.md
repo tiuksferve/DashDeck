@@ -65,16 +65,19 @@ Precisa do MeshDeckWeb a correr, ligado ao nó e com `--local-api on` (ver [inst
 ### GPS
 No DashDeck³, o GPS fica dentro da box **Satélites** da tela inicial (ícone de satélite), junto com o [Tracker](#tracker-de-satélites-só-no-dashdeck); lá dentro, o GPS tem o ícone de mapa do céu.
 
-- **Fonte**, por esta ordem:
-  - **MeshDeckWeb** (`/api/local/gps`), quando ele tem o GPS ao vivo: com o gpsmux do MeshDeckWeb instalado, o GPS é partilhado com o meshtasticd e chega aqui com fix, DOP e céu. Vê-se a cada pedido (cache de 1 s).
-  - Se o meshtasticd está ativo e tem `GPS: SerialPath` no `/etc/meshtasticd/config.yaml` (sem gpsmux), o GPS é dele e a posição vem do nó Meshtastic, pela ponte, sem céu.
-  - Com o meshtasticd parado, o GPS lê-se normalmente: pelo **gpsmux** do MeshDeckWeb (serviço `meshdeck-gpsmux`, porta TCP 127.0.0.1:10110) quando ele está a correr, porque é ele que tem o tty aberto para o partilhar; sem gpsmux, direto do `/dev/ttyAMA0` (9600 baud). Abrir o tty ao mesmo tempo que o gpsmux fazia os dois disputarem os dados. A fonte aparece como "gpsmux (partilhado)" ou o nome do tty.
-- **Dados:** fonte, fix (2D, 3D ou sem fix), satélites em uso e visíveis, latitude, longitude, altitude, velocidade, rumo, HDOP e hora UTC.
+- **Fonte**, por esta ordem (o GPS usa-se sempre; só fica para o meshtasticd se ele o tiver bloqueado):
+  - **MeshDeckWeb** (`/api/local/gps`), quando ele tem o GPS ao vivo (fix, DOP e céu). Vê-se a cada pedido (cache de 1 s).
+  - Sem o MeshDeckWeb (desligado ou sem GPS), o dashd lê o NMEA ele próprio: pelo **gpsmux** do MeshDeckWeb (serviço `meshdeck-gpsmux`, porta TCP 127.0.0.1:10110) quando está a correr, porque é ele que tem o tty aberto para o partilhar com o meshtasticd; sem gpsmux, direto do `/dev/ttyAMA0` (9600 baud). Isto vale mesmo com o meshtasticd a usar o GPS, desde que seja pelo pty do gpsmux (`/run/meshdeck-gps/meshtasticd`). A fonte aparece como "gpsmux (partilhado)" ou o nome do tty.
+  - Só quando o meshtasticd tem o **tty real** aberto (`GPS: SerialPath` no `/etc/meshtasticd/config.yaml` sem o gpsmux a partilhá-lo) é que o GPS fica dele: a posição vem do nó Meshtastic, pela ponte do MeshDeckWeb, sem céu.
+- **Dados:** fonte, fix (2D, 3D ou sem fix), satélites em uso e visíveis, latitude, longitude, altitude, velocidade, rumo, HDOP e hora UTC. Sem fix, aparece a **última posição** com fix e há quanto tempo (guardada em `~/.config/dashd/gps_last.json`).
+- **Os dois ecrãs seguem as mesmas regras:** a fonte, o fix e a posição vêm do mesmo provider. No cubo o GPS está dentro da box Satélites, mas o dashd cria-o logo, por isso o Relógio, a Varanda, os mapas, o AIO e o Tracker têm a posição do GPS sem ser preciso abri-lo. O Tracker, sem fix, usa a última posição com fix.
+- **Ler posição** (só no cubo, na primeira página): esquece as caches (fonte, MeshDeckWeb, nó Meshtastic) e espera até 10 s por um fix. O aviso diz a posição lida ou porque não há (sem fix, com os satélites à vista e em uso; sem dados, com a sugestão de ver o interruptor do GPS na AIO).
 - **Página Céu:**
   - Mostra os satélites num círculo com o norte para cima e os anéis de 30° e 60° de elevação.
   - O rótulo indica o sistema: G = GPS, R = GLONASS, E = Galileo, C = BeiDou.
   - A cor é a força do sinal: verde a partir de 30, amarelo de 20 a 29 e vermelho abaixo de 20.
   - Ponto cheio é satélite em uso no fix; contorno vazio é satélite só visível.
+  - No cubo, as legendas ficam na coluna da direita, por baixo dos contadores: **Sinal (dB)** (as cores) e **Satélite** (cheio = em uso, vazio = não). Por baixo do disco, um cartão com o **fix**, a **altitude** e o **HDOP**.
   - Os satélites sem sinal não aparecem no gráfico, mas contam nos totais ao lado ("em uso / visíveis").
   - **Só funciona a ler o NMEA** (gpsmux ou tty, com o meshtasticd parado): o Meshtastic não repassa os dados de satélites.
 
@@ -164,6 +167,11 @@ Páginas (swipe):
 
 ### Relógio
 Abre-se pelo botão **Relógio** do dock. É um ecrã inteiro, sem barra nem dock, com a hora, a data e a previsão do dia em pixel art.
+
+No DashDeck³ (faces paisagem, aurora, cubo e temporizador):
+
+<p><img src="deck3/img/relogio-paisagem.png" width="160" alt="Paisagem"> <img src="deck3/img/relogio-aurora.png" width="160" alt="Aurora"> <img src="deck3/img/relogio-cubo.png" width="160" alt="Cubo"> <img src="deck3/img/relogio-temporizador.png" width="160" alt="Temporizador e alarme"></p>
+
 Nas cenas (paisagem, previsão, cidade), a hora, a data e o tempo ficam sobre uma sombra escura translúcida com as bordas esbatidas, e os números grandes têm contorno de 2 px com sombra projetada, para se lerem sobre céu claro, neve, nevoeiro ou nuvens.
 
 | Gesto | Efeito |
@@ -332,6 +340,9 @@ Duas páginas (swipe):
 - **DashDeck:** versão do firmware, tamanho e orientação do ecrã e o cartão SD do ESP. **Vertical**/**Horizontal** troca a orientação e **Inverter** roda 180° (para o cabo do outro lado). Pede confirmação: o ESP reinicia em cerca de 5 s e volta à mesma tela. A escolha fica gravada no uConsole (`~/.config/dashd/state.json`) e passa à frente do `rotation` do `config.toml`.
 
 ### SNN (só no DashDeck³)
+
+<p><img src="deck3/img/snn-rede.png" width="200" alt="SNN: rede"> <img src="deck3/img/snn-dados.png" width="200" alt="SNN: dados"></p>
+
 Uma rede de neurónios de impulsos a correr no próprio cubo, organizada como um pequeno sistema nervoso. Cada neurónio é um ponto que brilha quando dispara. O disparo empurra os neurónios ligados, e cada impulso percorre a ligação na cor de quem disparou; entre zonas, o impulso é maior e mais lento, e vê-se a viajar. As ligações aprendem com STDP: se um neurónio dispara pouco antes de outro, a ligação entre os dois reforça; no caso contrário, enfraquece.
 
 **Populações.** Os neurónios estão em quatro grupos, cada um na sua zona do ecrã e com a sua cor:
@@ -363,7 +374,21 @@ A barra de rodapé tem três páginas:
 
 Quatro ou mais palmas em ritmo ensinam esse período aos internos. Agitar o cubo espalha cada população por igual na sua zona, baralha as fases e enfraquece um pouco as ligações. Os ajustes ficam no cubo e os pesos no cartão (`deck3/snn_pesos3.txt`, com a estrutura da rede), gravados ao fechar e a cada 5 minutos.
 
+
+### Jogos (só no DashDeck³)
+Box **Jogos** na tela inicial, com quatro jogos em estilo de 16 bits que correm no próprio cubo. Em todos, a barra de baixo tem **✕** (fechar), **Novo** (outra partida) e, nos que usam a inclinação, **Nivelar**; à direita, o estado (tempo, pontos, recorde). Ao abrir, em **Novo** e em **Nivelar**, o cubo mede durante 0,3 s a posição em que está e essa passa a ser o "plano" (a inclinação conta a partir daí). Enquanto um jogo está aberto, rodar o cubo não abre o Pomodoro e as pancadas são só do jogo. Os recordes ficam guardados no cubo.
+
+<p><img src="deck3/img/labirinto.png" width="200" alt="Labirinto"> <img src="deck3/img/foguete.png" width="200" alt="Foguete"> <img src="deck3/img/ritmo.png" width="200" alt="Ritmo"> <img src="deck3/img/pesca.png" width="200" alt="Pesca"></p>
+
+- **Labirinto** (IMU): uma bola de metal que se guia inclinando o cubo por um labirinto de 20×20 casas, da placa verde até ao portal dourado. Cada labirinto é gerado ao acaso (sem ciclos; a chegada é a casa mais longe da partida pelo caminho). Paredes de pedra com luz e sombra, um "toc" ao bater (mais agudo quanto mais forte) e uma fanfarra ao chegar. O tempo começa quando a bola se mexe; ao chegar, a bola cai no portal, aparece o tempo (e "RECORDE") e 4 s depois começa outro. O melhor é jogar com o ecrã virado para cima, como um labirinto de mesa.
+- **Foguete** (microfone e IMU): uma nave sobe por uma caverna sem fim. **Soprar ou fazer som** para o microfone liga o motor (mais som, mais força; **tocar no ecrã** também serve, para sítios barulhentos); inclinar o cubo desvia-a para os lados. O combustível gasta-se com o motor e reabastece-se nas latas verdes; a caverna estreita à medida que se sobe. Bater nas paredes, cair para fora do ecrã ou aterrar depressa demais faz explodir. Painel: combustível, altitude e o medidor do motor. Recorde de altitude.
+- **Ritmo** (IMU e toque): notas descem em três pistas e cada uma pede um gesto quando chega à linha: **BATA ESQ** uma pancada com os dedos na face esquerda do cubo, **TOQUE** tocar no ecrã, **BATA DIR** uma pancada na face direita (as setas por baixo apontam para o lado). O IMU distingue o lado pela direção da pancada; bater em cima ou na frente não conta. A música (chiptune, 96 bpm, ~45 s) é gerada no cubo, com uma contagem de 4 tempos ao começar. **Perfeito** (±60 ms) e **Bom** (±150 ms), combo que multiplica os pontos, **Falhou** quebra o combo. No fim: pontos, percentagem de acertos e recorde.
+- **Pesca** (IMU, microfone e toque): um lago com cais e cana. **Lançar:** um movimento rápido do cubo para a frente (a força define a distância). **Esperar:** a boia flutua e os peixes nadam por baixo; **assobiar** (ou fazer som) atrai-os. **Puxar:** quando um peixe morde, a boia afunda, soa e aparece "PUXE!": é preciso um movimento rápido para trás (ou inclinar o cubo para trás) em 1,3 s. **Enrolar:** **rodar o dedo no ecrã** enrola a linha; a barra de tensão não pode ficar no vermelho (a linha parte) nem muito tempo em baixo (o peixe solta-se); os peixes dão puxões. Seis espécies, da sardinha (comum) ao peixe-dourado lendário (raríssimo), com tamanho em cm e estrelas de raridade; "NOVO!" na primeira de cada espécie. A barra mostra o total de peixes e as espécies apanhadas.
+
 ### Rádio (só no DashDeck³)
+
+<p><img src="deck3/img/radio.png" width="200" alt="Rádio"> <img src="deck3/img/radio-estacoes.png" width="200" alt="Rádio: estações"> <img src="deck3/img/radio-sinal.png" width="200" alt="Rádio: sinal"></p>
+
 Rádio FM pelo RTL-SDR do uConsole, ouvido na coluna do cubo. Ao abrir a box, o dashd arranca o `radiod` (que arranca o servidor SDR `rtl_tcp`); ao fechar, pára-os e o SDR fica livre. Só funciona na rede de casa (pelo relay da Internet não há áudio).
 
 A barra de rodapé tem **✕**, três páginas e **◀ ▶** (estação anterior e seguinte):
@@ -377,21 +402,25 @@ Bater no lado direito do cubo passa à estação seguinte, bater no lado esquerd
 Se o SDR estiver em uso (ADS-B, AIS, Sondas ou outro programa), a página Rádio diz quem o tem: dois toques em **Libertar e ouvir** param-no, e ao fechar o Rádio o receptor volta a ligar-se. A última frequência e o varrimento ficam em `~/.config/dashd/radio.json`. O RDS precisa de sinal forte (com a antena pequena, só nas estações mais fortes).
 
 ### Tracker de satélites (só no DashDeck³)
-Dentro da box **Satélites**. Mostra que satélites passam no céu onde o uConsole está (posição do GPS; sem fix, a do nó Meshtastic ou a do Relógio) e deixa ouvi-los pelo RTL-SDR, com o som na coluna do cubo. A box Satélites mostra a próxima passagem ("ISS em 12 min", "SO-50 no céu 34°").
+
+<p><img src="deck3/img/tracker-lista.png" width="200" alt="Tracker: lista"> <img src="deck3/img/tracker-satelite.png" width="200" alt="Tracker: satélite"> <img src="deck3/img/tracker-mapa.png" width="200" alt="Tracker: mapa"></p>
+<p><img src="deck3/img/tracker-ceu.png" width="200" alt="Tracker: céu"> <img src="deck3/img/tracker-espectro.png" width="200" alt="Tracker: espectro"> <img src="deck3/img/satelites.png" width="200" alt="Box Satélites"></p>
+
+Dentro da box **Satélites**. Mostra que satélites passam no céu onde o uConsole está (posição do GPS; sem fix, a do nó Meshtastic, a do Relógio ou a última conhecida, guardada arredondada a 0,01°) e deixa ouvi-los pelo RTL-SDR, com o som na coluna do cubo. A box Satélites mostra a próxima passagem ("ISS em 12 min", "SO-50 no céu 34°").
 
 Satélites, por esta ordem de atenção (a cor do nome diz o tipo):
 - **Estações espaciais** (âmbar): ISS e Tiangong, com a voz da tripulação, o repetidor, o APRS e o SSTV.
 - **Rádio amador** (verde): repetidores FM, transponders lineares (SSB/CW) e digipeaters.
 - **CW** (azul): satélites com baliza ou telemetria em CW.
 
-Páginas:
-- **Lista:** as passagens das próximas 24 h por ordem de início (as que estão no céu primeiro, com fundo verde e a elevação de agora), com a elevação máxima e a frequência principal. O primeiro card, **Atualizar dados**, descarrega de novo os dados (diz a idade; ficam a laranja com mais de 7 dias). O segundo, **Calibrar o SDR**, mede o erro do oscilador do RTL-SDR (ver abaixo). Tocar num satélite escolhe-o e abre a página seguinte.
-- **Satélite:** nome, tipo, altitude, velocidade, onde está agora (azimute, elevação, distância), a próxima passagem e as **frequências** (descida, modo e o que emite: voz, repetidor, transponder, baliza CW, APRS, SSTV, telemetria; a subida quando existe), com o Doppler de agora. Os botões **Ouvir** ligam o SDR nessa frequência e modo.
-- **Mapa:** o satélite, o trajeto (15 min para trás a cinzento, 45 min para a frente a amarelo) e a **área de alcance** (de onde o satélite está acima do horizonte), com a minha posição ("Eu": verde se o satélite está visível). **−** e **+** mudam o zoom.
-- **Céu:** o trajeto da passagem (atual ou próxima) no disco do céu, com as horas a que **aparece** (verde) e **se põe** (âmbar) junto às pontas, o satélite no sítio de agora e, por baixo, as horas, os azimutes, a elevação máxima e a duração.
-- **Espectro:** enquanto se ouve, a cascata à volta da frequência (a linha cinzenta é a nominal, a âmbar a que se ouve, já com o Doppler), o modo, o Doppler e o nível do canal. **−1k** e **+1k** deslocam a escuta (para percorrer a banda de um transponder), **−100** e **+100** afinam (CW e SSB) e **0** volta à frequência calculada; **Vol −**, **Vol +** e **Parar** por baixo.
+Páginas, por esta ordem (swipe para os lados):
+- **Lista:** as passagens das próximas 24 h por ordem de início (as que estão no céu primeiro, com fundo verde e a elevação de agora), com a elevação máxima e a frequência principal. O primeiro card, **Atualizar dados**, descarrega de novo os dados (diz a idade; ficam a laranja com mais de 7 dias). O segundo, **Calibrar o SDR**, mede o erro do oscilador do RTL-SDR (ver abaixo). Tocar num satélite escolhe-o e abre o Céu.
+- **Céu:** o trajeto da passagem (atual ou próxima) no disco do céu, com setas do sentido, as horas a que **aparece** (verde, aro) e **se põe** (âmbar, ponto cheio) junto às pontas e o satélite no sítio de agora. Os outros satélites que estão no céu nesse momento aparecem como pontos cinzentos vazios, com a rota da passagem a cinzento. O disco ocupa a largura toda, ao centro; por baixo (rolar para cima): as horas, os azimutes, o sentido (ex.: "de SO para NE"), a elevação máxima e a duração.
+- **Espectro:** em cima, enquanto se ouve, a cascata à volta da frequência (a linha cinzenta é a nominal, a âmbar a que se ouve, já com o Doppler), o modo, o Doppler e o nível do canal. **−1k** e **+1k** deslocam a escuta (para percorrer a banda de um transponder), **−100** e **+100** afinam (CW e SSB) e **0** volta à frequência calculada; **Doppler** / **Freq. fixa**, **Vol −**, **Vol +** e **Parar** logo por baixo. O primeiro botão escolhe se a escuta segue o Doppler (a frequência corrigida ao longo da passagem) ou fica fixa na frequência relatada (útil para comparar, ou quando o satélite já corrige o Doppler); a escolha fica guardada. Rolando para cima aparecem as **frequências** do satélite, uma por cartão: descida e modo, o que emite (voz, repetidor, transponder, baliza CW, APRS, SSTV, telemetria), a subida quando existe e o Doppler de agora. Tocar num cartão ouve essa frequência; tocar na que se está a ouvir pára.
+- **Mapa:** o satélite, o trajeto (15 min para trás a cinzento, 45 min para a frente a amarelo, com setas do sentido de 5 em 5 min) e a **área de alcance** (de onde o satélite está acima do horizonte), com a minha posição ("Eu": verde se o satélite está visível). **−** e **+** mudam o zoom.
+- **Satélite:** nome, tipo, NORAD, altitude, velocidade, onde está agora (azimute, elevação, distância) e a próxima passagem.
 
-**Ouvir:** o dashd arranca o `satrxd.py` (com o seu próprio `rtl_sdr`; não usa nem mexe na box Rádio). O SDR fica numa frequência fixa e o Doppler é corrigido em software ao longo de toda a passagem (a curva é recalculada a cada minuto), por isso o som não tem cortes. Modos: FM estreita (voz, APRS, SSTV), USB/LSB (transponders) e CW (tom de 700 Hz); a telemetria digital ouve-se em USB. Se o SDR estiver em uso por outro receptor, o botão pede confirmação e pára-o. A receção pára ao sair do Tracker ou 2 min depois de o satélite se pôr. Só na rede de casa (pelo relay não há áudio). Com a antena pequena do uConsole, só as passagens altas se ouvem bem.
+**Ouvir:** o dashd arranca o `satrxd.py` (com o seu próprio `rtl_sdr`; não usa nem mexe na box Rádio). O SDR fica numa frequência fixa e o Doppler é corrigido em software ao longo de toda a passagem, calculado na frequência que se está a ouvir (com o desvio manual; a curva é recalculada a cada minuto e quando se muda de frequência ou de desvio). O cubo guarda 600 ms de áudio em fila, para aguentar os atrasos do Wi-Fi, por isso o som não tem cortes. Modos: FM estreita (voz, APRS, SSTV), USB/LSB (transponders) e CW (tom de 700 Hz); a telemetria digital ouve-se em USB. Se o SDR estiver em uso por outro receptor, o cartão pede confirmação e pára-o. A receção pára ao sair do Tracker ou 2 min depois de o satélite se pôr. Só na rede de casa (pelo relay não há áudio). Com a antena pequena do uConsole, só as passagens altas se ouvem bem.
 
 **Calibrar o SDR:** o oscilador do RTL-SDR tem um erro de alguns ppm (a 437 MHz, cada ppm são ~0,44 kHz), que em CW e SSB pode tirar o sinal do canal. A calibração mede 7 estações FM fortes de Lisboa (uns 35 s, com o SDR livre) e guarda a mediana em `~/.config/dashd/sattrack.json`; o card mostra o valor e a dispersão entre estações. O `satrxd` corrige esse erro no mesmo oscilador numérico do Doppler. As estações FM também têm pequenos desvios próprios, por isso fica um resto de ±1–2 ppm: em CW/SSB, afine com **±100**. Convém calibrar com o RTL-SDR já quente.
 

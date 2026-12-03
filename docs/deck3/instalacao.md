@@ -68,3 +68,36 @@ host/deckctl.py status                      # aparelhos ligados
 host/deckctl.py notify "Olá" --from uConsole
 host/deckctl.py beep 1320 80
 ```
+
+## Testar outro firmware e voltar (cópia completa da flash)
+
+O `setup/deck3/cubo-flash.sh` copia a flash inteira do cubo (16 MB: bootloader, partições, firmware, NVS e SPIFFS,
+pela USB) e a pasta `deck3/` do cartão SD (ícones, imagens da varanda, pesos da SNN, registos; pelo Wi-Fi, com o
+`host/deck3sd.py`), e repõe as duas tal e qual. Com a cópia, pode gravar-se qualquer outro firmware no cubo (e até
+formatar o cartão) e voltar depois ao estado exato da cópia: firmware, Wi-Fi, token, relay, definições, temporizador,
+alarme, recordes e o cartão. Só a pasta `deck3/` do cartão entra; o resto do cartão não é do DashDeck³.
+
+```bash
+setup/deck3/cubo-flash.sh backup              # cópia nova em ~/backups/deck3/ (uns 10 min: cartão e flash)
+setup/deck3/cubo-flash.sh list                # cópias guardadas
+setup/deck3/cubo-flash.sh verify [ficheiro]   # o cubo ainda tem o que está na cópia?
+setup/deck3/cubo-flash.sh restore [ficheiro]  # grava a flash (sem ficheiro: a mais recente) e depois repõe o cartão
+host/deck3sd.py backup <pasta> | restore <pasta> | ls [caminho]   # só o cartão (com o nosso firmware a correr)
+```
+
+- **O cartão** copia-se primeiro (precisa do nosso firmware a correr e do cubo ligado ao dashd por Wi-Fi), para a
+  pasta `<cópia>-sd/` ao lado do `.bin`; no `restore`, repõe-se depois da flash, quando o cubo volta a ligar-se ao
+  dashd (o script espera). Vai a ~28 kB/s (os ~3 MB de hoje em menos de 2 min). `SKIP_SD=1` salta o cartão.
+
+- **Pela USB do cubo** (`/dev/deck3`, ou `DECK3_PORT=/dev/ttyACMx`). Voltar não pode ser pelo Wi-Fi: a OTA precisa
+  do nosso firmware a correr.
+- **Se o cubo não responder** (um firmware que desliga a USB): segure **BOOT** enquanto liga ou reinicia o cubo. Entra
+  no modo de gravação da ROM do ESP32-S3, que nenhum firmware apaga, e o `restore` funciona.
+- **Cada cópia** tem ao lado um `.sha256` (o `restore` recusa uma cópia corrompida) e um `.txt` (data, MAC, versão do
+  firmware). O `restore` recusa gravar a cópia de outro cubo (MAC diferente) sem `FORCE=1`; `YES=1` salta a
+  confirmação.
+- **Segurança:** a cópia tem as palavras-passe do Wi-Fi e do relay (NVS). Fica em `~/backups/deck3` com permissões
+  600, fora do repositório; não a partilhe.
+- **Sem cópia**, também se volta: `firmware/deck3-s3/flash.sh` grava o nosso firmware e a tabela de partições; se a
+  NVS tiver sido apagada, `setup/deck3/provision.py --current` volta a pôr o Wi-Fi e o token (as outras definições e
+  os recordes voltam aos valores de origem).

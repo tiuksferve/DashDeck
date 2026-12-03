@@ -29,6 +29,23 @@ Cada box abre uma função. Um swipe para o lado mostra as outras páginas e um 
 | ![Alarme](img/alert-alarm.png) | ![Mensagem do sistema](img/toast-warn.png) |
 | ![Arranque: nascer do sol](img/boot-sunrise.png) | ![Arranque: pixels](img/boot-pixels.png) |
 
+## DashDeck³
+
+O mesmo serviço também serve um cubo AMOLED de 480×480 (Waveshare ESP32-S3-Touch-AMOLED-2.16), ligado por Wi-Fi, com bateria, altifalante, microfones e IMU. Mostra os mesmos módulos e tem funções só dele:
+
+- **Rádio FM** pelo RTL-SDR do uConsole, com o som na coluna do cubo, RDS e uma régua de frequências que se arrasta.
+- **Tracker de satélites:** passagens da ISS e dos satélites de rádio amador, frequências, mapa com a área de alcance, trajeto no céu, e escuta com o efeito Doppler corrigido.
+- **SNN:** uma pequena rede neuronal de impulsos que aprende a associar o som, o toque e as pancadas no cubo.
+- **Varanda** animada, faces de relógio com aurora boreal e letreiro LED, e avisos em pixel art.
+
+| | |
+|---|---|
+| ![Tela inicial](deck3/img/home.png) | ![Rádio](deck3/img/radio.png) |
+| ![Tracker: céu](deck3/img/tracker-ceu.png) | ![Tracker: mapa](deck3/img/tracker-mapa.png) |
+| ![SNN](deck3/img/snn-rede.png) | ![Relógio: aurora](deck3/img/relogio-aurora.png) |
+
+Mais em [deck3/README.md](deck3/README.md).
+
 ## Como funciona
 
 - **O ESP32 só desenha.** O firmware é um renderizador LVGL fino, com modelos de tela, mapas, gráficos e animações em pixel art.

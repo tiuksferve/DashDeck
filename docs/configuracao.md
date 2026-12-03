@@ -72,6 +72,8 @@ Campos comuns (`devices = ["deck3"]` ou `["dashdeck"]` mostra o item só nesse e
 | `text` | `text` | Tela de texto fixo |
 | `home` | — | Volta ao menu principal (útil no dock) |
 | `backlight` | `levels` | Alterna o brilho pelos níveis indicados |
+| `varanda`, `snn`, `radio` | — | Só no DashDeck³: abrem no cubo a Varanda, a SNN e o Rádio, que correm em ecrã inteiro |
+| `game` | `game` (`labirinto`, `foguete`, `ritmo`, `pesca`) | Só no DashDeck³: abre esse jogo no cubo, em ecrã inteiro (box Jogos) |
 
 ### Aplicações de Acessórios
 

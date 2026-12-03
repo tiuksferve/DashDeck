@@ -29,6 +29,23 @@ Each tile opens a function. Swipe sideways for its other pages, tap an item for 
 | ![Alarm](img/alert-alarm.png) | ![System message](img/toast-warn.png) |
 | ![Startup: sunrise](img/boot-sunrise.png) | ![Startup: pixels](img/boot-pixels.png) |
 
+## DashDeck³
+
+The same service also drives a 480×480 AMOLED cube (Waveshare ESP32-S3-Touch-AMOLED-2.16) over Wi-Fi, with a battery, speaker, microphones and an IMU. It shows the same modules and adds a few of its own:
+
+- **FM radio** through the uConsole's RTL-SDR, played on the cube's speaker, with RDS and a draggable frequency dial.
+- **Satellite tracker:** passes of the ISS and amateur radio satellites, frequencies, a map with the coverage footprint, the sky track, and listening with Doppler correction.
+- **SNN:** a small spiking neural network that learns to link sound, touch and knocks on the cube.
+- An animated **balcony** scene, clock faces with an aurora and an LED sign, and pixel-art alerts.
+
+| | |
+|---|---|
+| ![Home](deck3/img/home.png) | ![Radio](deck3/img/radio.png) |
+| ![Tracker: sky](deck3/img/tracker-ceu.png) | ![Tracker: map](deck3/img/tracker-mapa.png) |
+| ![SNN](deck3/img/snn-rede.png) | ![Clock: aurora](deck3/img/relogio-aurora.png) |
+
+More in [deck3/README.md](deck3/README.md) (Portuguese).
+
 ## How it works
 
 - **The ESP32 only draws.** The firmware is a thin LVGL renderer with screen templates, maps, charts and pixel-art animations.

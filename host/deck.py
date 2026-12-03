@@ -86,6 +86,7 @@ class WsLink:
         self.safe = None   # engine.lcd_safe (texto adaptado às fontes do aparelho)
         self.relay = None  # fora de casa: envio pelo relay MQTT (relay.py), quando não há WebSocket
         self.on_jpgack = None
+        self.on_ack = None
 
     def send(self, msg: dict, raw: bool = False) -> None:
         if not (self.sock and self.loop) and not self.relay:
@@ -115,6 +116,8 @@ class WsLink:
         """Uma mensagem do aparelho (WebSocket ou relay) para a fila certa."""
         if m.get("t") in ("bgack", "iconack", "emojiack", "file"):   # "file": cada pedaço escrito no cartão
             self.acks.put(m)
+            if self.on_ack:   # também para o deckctl/deck3sd (last), sem tirar nada à fila
+                self.on_ack(m)
         elif m.get("t") == "jpgack":
             self.jpg_acks.put(m)
             if self.on_jpgack:
@@ -230,8 +233,8 @@ def group_satelites(items: list[dict], ids: list[str]) -> list[dict]:
 class DeckMixin:
     """O que é do DashDeck³ no motor. Cada método só muda o comportamento quando a sessão atual é a do cubo
     (self.session.kind == "deck3"); para o DashDeck passa ao motor (super())."""
-    DECK_MSGS = {"key", "imu", "mic", "bat", "wifi_scan", "varanda", "radio", "bat_low", "offline_log", "cfg", "sd", "ls",
-                 "file", "rm", "slider", "input", "ota", "pong"}
+    DECK_MSGS = {"key", "imu", "mic", "bat", "wifi_scan", "varanda", "radio", "game", "bat_low", "offline_log", "cfg", "sd", "ls",
+                 "file", "rm", "get", "slider", "input", "ota", "pong"}
 
     def __init__(self, cfg: dict):
         super().__init__(cfg)
@@ -303,6 +306,9 @@ class DeckMixin:
             return
         if self.is_deck() and child.get("type") == "radio":     # FM pelo SDR, ouvido na coluna do cubo
             self.link.send({"t": "radio", "show": True})
+            return
+        if self.is_deck() and child.get("type") == "game":      # Jogos: correm todos no cubo
+            self.link.send({"t": "game", "show": child.get("game", child.get("id"))})
             return
         super().activate(child)
 
@@ -380,6 +386,11 @@ class DeckMixin:
         def jpgack(m, dev=self.deck_session.dev):
             dev.last["jpgack"] = m   # deckctl.py last jpgack
         link.on_jpgack = jpgack
+
+        def ack(m, dev=self.deck_session.dev):
+            self._rx_n = getattr(self, "_rx_n", 0) + 1
+            dev.last[m["t"]] = {**m, "_n": self._rx_n}
+        link.on_ack = ack
         import relay
         self.relay = relay.Relay(link, token)   # fora de casa: o cubo liga-se pelo broker MQTT (relay.py)
         if self.relay_enabled():
@@ -631,7 +642,8 @@ class DeckMixin:
             return super().handle(kind, data)
         t = data.get("t")
         if t:
-            dev.last[t] = data
+            self._rx_n = getattr(self, "_rx_n", 0) + 1
+            dev.last[t] = {**data, "_n": self._rx_n}   # _n: ordem de chegada (deck3sd.py sabe se a resposta é nova)
         if t == "hello":
             dev.hello = data
             dev.id = self.link.dev_id
@@ -658,6 +670,8 @@ class DeckMixin:
             return
         if t == "bl":   # o cubo acordou do 0% (toque): o ciclo do botão segue a partir deste brilho
             dev.hello["bl"] = int(data.get("v", dev.hello.get("bl", 50)))
+            return
+        if t == "game":   # Jogos: abrir/fechar (fica em dev.last; nada a fazer)
             return
         if t == "radio":   # box Rádio: abrir/fechar, sintonizar, libertar o SDR
             import radio

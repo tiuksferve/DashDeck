@@ -8,8 +8,8 @@ Satélites, por esta ordem de atenção: 1 estações espaciais (ISS, Tiangong),
 transponders, digipeaters), 3 balizas e telemetria em CW. As passagens (próximas 24 h, a partir da posição do GPS)
 calculam-se com o sgp4 numa thread.
 
-Páginas: Lista (por ordem de passagem) · Satélite (dados e frequências, botões Ouvir) · Mapa (posição, trajeto e
-área de alcance) · Céu (trajeto da passagem, horas a que aparece e se põe) · Espectro (cascata à volta da frequência).
+Páginas: Lista (por ordem de passagem) · Céu (trajeto da passagem, horas a que aparece e se põe) · Mapa (posição,
+trajeto e área de alcance) · Espectro (cascata e, ao rolar, um cartão por frequência: tocar ouve-a) · Satélite (dados).
 Ouvir arranca o satrxd.py (o seu próprio rtl_sdr; não usa a box Rádio), que corrige o Doppler ao longo da passagem;
 o áudio vai em quadros binários "A" para a coluna do cubo e a cascata em JPEG para o canvas "live".
 """
@@ -44,6 +44,7 @@ UA = "DashDeck-dashd/0.3 (satellite tracker)"
 CELESTRAK = "https://celestrak.org/NORAD/elements/gp.php?GROUP={}&FORMAT=tle"
 SATNOGS = "https://db.satnogs.org/api/{}/?format=json"
 STATIONS = {25544: "ISS", 48274: "Tiangong"}
+STOP = "#E07A7A"   # vermelho menos vivo, mas que se destaca no fundo escuro
 CATS = [("Estação espacial", "#FFB000"), ("Rádio amador", "#3FB950"), ("CW", "#5EC8FF")]
 C = 299_792_458.0
 RE = 6371.0
@@ -288,7 +289,7 @@ class Orbit:
 # ------------------------------------------------------------------ provider
 
 class TrackerProvider(Provider):
-    P_LIST, P_INFO, P_MAP, P_SKY, P_WF = range(5)
+    P_LIST, P_SKY, P_WF, P_MAP, P_INFO = range(5)   # Lista · Céu · Espectro (e frequências) · Mapa · Satélite
     MIN_EL = 5           # passagens abaixo disto não contam
     HORIZON_H = 24       # horas de previsão
     CHUNK = 5400
@@ -305,6 +306,8 @@ class TrackerProvider(Provider):
         except (OSError, ValueError):
             self.cal = {}
         self.calibrating = False
+        self.dop_on = bool(self.cal.get("dop_on", True))   # seguir o Doppler (ou ficar na frequência relatada)
+        self.pos_src = ""
         self.db: dict = {}
         self.sats: dict[int, Orbit] = {}        # norad -> órbita
         self.info: dict[int, dict] = {}
@@ -374,9 +377,8 @@ class TrackerProvider(Provider):
             vals = [v for _, v in good]
             med = statistics.median(vals)
             spread = statistics.median([abs(v - med) for v in vals])
-            self.cal = {"ppm": round(med, 2), "spread": round(spread, 2), "n": len(good), "t": time.time()}
-            CAL.parent.mkdir(parents=True, exist_ok=True)
-            CAL.write_text(json.dumps(self.cal))
+            self.cal.update(ppm=round(med, 2), spread=round(spread, 2), n=len(good), t=time.time())
+            self._save_cal()
             log.info("tracker: calibração %+.2f ppm (±%.2f, %d estações)", med, spread, len(good))
             f437 = 437e6 * med / 1e6
             self.app.events.put(("toast", (f"SDR: {med:+.1f} ppm ({f437 / 1000:+.2f} kHz a 437 MHz)".replace(".", ","),
@@ -414,26 +416,59 @@ class TrackerProvider(Provider):
             self.app.events.put(("toast", (f"Tracker: falhou ({err})", "err")))
         self.app.events.put(("refresh", None))
 
-    def position(self) -> tuple[float, float] | None:
-        if self.node.get("lat") is not None and self.node.get("lon") is not None:
-            return float(self.node["lat"]), float(self.node["lon"])
-        for prov in self.app.providers.values():
-            if isinstance(prov, providers.GpsProvider) and prov.position():
-                return prov.position()
-        try:
-            import meshbridge
-            p = meshbridge.shared().position()
-            if p:
-                return p[0], p[1]
-        except Exception:
-            pass
-        for prov in self.app.providers.values():
-            if isinstance(prov, providers.ClockProvider):
-                p = prov._position()
-                if p:
-                    return p
-        return None
+    def _gps(self):
+        return providers.gps_provider(self.app)   # o mesmo GPS (e as mesmas regras) do DashDeck
 
+    def position(self) -> tuple[float, float] | None:
+        """Posição para as passagens: a do config; o GPS; o nó Meshtastic; a do Relógio; por fim a última conhecida
+        (guardada em sattrack.json, arredondada a 0,01°: para os satélites chega e não fica a posição exata)."""
+        p, src = None, ""
+        if self.node.get("lat") is not None and self.node.get("lon") is not None:
+            p, src = (float(self.node["lat"]), float(self.node["lon"])), "config"
+        if p is None:
+            gps = self._gps()
+            try:
+                q = gps.position() if gps else None
+            except Exception:
+                q = None
+            if q:
+                p, src = (q[0], q[1]), "GPS"
+        if p is None:
+            try:
+                import meshbridge
+                q = meshbridge.shared().position()
+                if q:
+                    p, src = (q[0], q[1]), "Meshtastic"
+            except Exception:
+                pass
+        if p is None:
+            for prov in self.app.providers.values():
+                if isinstance(prov, providers.ClockProvider):
+                    q = prov._position()
+                    if q:
+                        p, src = (q[0], q[1]), "Relógio"
+                        break
+        if p is not None:
+            r = [round(p[0], 2), round(p[1], 2)]
+            if self.cal.get("pos") != r:
+                self.cal["pos"] = r
+                self._save_cal()
+        else:
+            gps = self._gps()
+            lf = gps.last_fix() if gps else None
+            if lf:
+                p, src = (lf[0], lf[1]), "última conhecida"
+            elif self.cal.get("pos"):
+                p, src = tuple(self.cal["pos"]), "última conhecida"
+        self.pos_src = src
+        return p
+
+    def _save_cal(self) -> None:
+        try:
+            CAL.parent.mkdir(parents=True, exist_ok=True)
+            CAL.write_text(json.dumps(self.cal))
+        except OSError:
+            pass
 
     def _need_calc(self) -> bool:
         if self._calc_busy or not self.sats:
@@ -454,7 +489,8 @@ class TrackerProvider(Provider):
         try:
             pos = self.position()
             now = time.time()
-            grid = np.arange(now, now + self.HORIZON_H * 3600, 30.0)
+            # começa 30 min atrás: uma passagem já a decorrer fica com o nascer e o máximo verdadeiros
+            grid = np.arange(now - 1800, now + self.HORIZON_H * 3600, 30.0)
             out = []
             with self.lock:
                 sats = dict(self.sats)
@@ -486,8 +522,11 @@ class TrackerProvider(Provider):
             while j < n and up[j]:
                 j += 1
             # nascer: entre grid[i-1] e grid[i]; pôr: entre grid[j-1] e grid[j]
-            rise = now if i == 0 else self._cross(orb, pos, grid[i - 1], grid[i])
+            rise = grid[0] if i == 0 else self._cross(orb, pos, grid[i - 1], grid[i])
             sett = grid[-1] if j >= n else self._cross(orb, pos, grid[j - 1], grid[j])
+            if sett <= now:      # já acabou
+                i = j
+                continue
             k = i + int(np.argmax(el[i:j]))
             fine = np.arange(grid[max(0, k - 1)], grid[min(n - 1, k + 1)] + 0.5, 1.0)
             fe = orb.at(fine, pos)["el"]
@@ -600,6 +639,9 @@ class TrackerProvider(Provider):
         if not self.position():
             items.append({"id": "nopos", "label": "Sem posição", "sub": "Sem fix do GPS nem posição do Meshtastic",
                           "color": "#F85149"})
+        elif self.pos_src == "última conhecida":
+            items.append({"id": "nopos", "label": "GPS sem fix", "sub": "Passagens calculadas na última posição conhecida",
+                          "color": "#FFB000"})
         for p in self.upcoming()[:40]:
             s = self.info.get(p["id"])
             if not s:
@@ -651,34 +693,9 @@ class TrackerProvider(Provider):
             rows.append(["Passagem", f"{hhmm(max(p['rise'], now))}–{hhmm(p['set'])} · máx {p['max']:.0f}°"])
             if p["rise"] > now:
                 rows.append(["Começa", f"em {mins(p['rise'] - now)}", "sub"])
-        for i, tx in enumerate(s["tx"][:6]):
-            f = fmt_f(tx["f"]) + (f"–{fmt_f(tx['hi'])[-3:]}" if tx.get("hi") else "")
-            playing = self.rx and self.rx["sid"] == s["id"] and self.rx["i"] == i
-            rows.append([f"{f} {tx['mode'][:5]}", ("▶ " if playing else "") + tx["what"], "accent" if playing else None])
-            if tx.get("up"):
-                rows.append(["  subida", f"{fmt_f(tx['up'])} MHz", "sub"])
-        if st and "rr" in st and st.get("el", -1) > -5 and s["tx"]:
-            f0 = s["tx"][0]["f"]
-            rows.append(["Doppler", f"{-f0 * st['rr'] / C:+.2f} kHz em {fmt_f(f0)}".replace(".", ","), "sub"])
+        if s["tx"]:
+            rows.append(["Frequências", f"{len(s['tx'])} (na página Espectro)", "sub"])
         out["rows"] = [r if r[-1] is not None else r[:-1] for r in rows]
-        btns = []
-        if self.rx and self.rx["sid"] == s["id"]:
-            btns.append({"id": "stop", "label": "Parar", "color": "err"})
-        for i, tx in enumerate(s["tx"][:6]):
-            if len(btns) >= 3:
-                break
-            if self.rx and self.rx["sid"] == s["id"] and self.rx["i"] == i:
-                continue
-            btns.append({"id": f"play:{i}", "label": f"Ouvir {fmt_f(tx['f'])} {tx['mode']}",
-                         "color": "ok" if tx["play"] in ("nfm", "usb", "lsb", "cw") and tx["mode"].upper() in VOICE
-                         else "#30363D"})
-        if btns:
-            conf = self._busy_confirm()
-            if conf:
-                for b in btns:
-                    if b["id"].startswith("play:") and not self.rx:
-                        b["confirm"] = conf
-        out["buttons"] = btns
         return out
 
     # ---- mapa
@@ -754,6 +771,12 @@ class TrackerProvider(Provider):
                 for part in _split(seg, W):
                     if len(part) > 1:
                         tracks.append([col, wd, "".join(enc_px(x, y) for x, y in part)])
+            # setas do sentido ao longo do trajeto futuro (de 5 em 5 min)
+            for k in range(10, len(fut) - 1, 10):
+                (x0, y0), (x1, y1) = fut[k - 1], fut[k + 1]
+                if abs(x1 - x0) > W / 2 or not (0 <= fut[k][0] < W and 0 <= fut[k][1] < H):
+                    continue
+                tracks.append(["#FFD64D", 2, _chevron(fut[k], math.atan2(y1 - y0, x1 - x0), 9)])
         except Exception as e:
             log.debug("tracker: trajeto: %s", e)
         ccol = CATS[s["cat"]][1]
@@ -767,7 +790,8 @@ class TrackerProvider(Provider):
         if me:
             mx, my = px(*me)
             visible = st.get("el", -1) > 0
-            plot["pts"].append([round(mx), round(my), "#3FB950" if visible else "#F85149", "Eu", None, 0])
+            near = math.hypot(mx - sx, my - sy) < 70      # perto do satélite: só o ponto (os rótulos sobrepunham-se)
+            plot["pts"].append([round(mx), round(my), "#3FB950" if visible else "#F85149", "" if near else "Eu", None, 0])
         plot["ctrl"] = [["zout", "tl", "−"], ["zin", "tr", "+"]]
         info = f"{st['alt']:.0f} km" + (f" · {st['el']:.0f}°" if st.get("el", -1) > 0 else "")
         plot["texts"] = [[W // 2, H - 22, "#E6EDF3", info, "c"]]
@@ -775,9 +799,9 @@ class TrackerProvider(Provider):
 
     # ---- céu
     def render_sky(self) -> dict:
-        W, H = self.app.canvas_area()
-        side = min(W, H)
-        plot = {"w": side, "h": side, "sky": True, "noleg": True, "sats": []}
+        # o disco a toda a largura e ao centro; os dados ficam por baixo (rolar para cima)
+        W, H = self.app.map_area()
+        plot = {"w": W, "h": H, "sky": True, "noleg": True, "sats": []}
         out = {"tpl": "plot", "title": "Tracker · Céu", "plot": plot}
         s = self.info.get(self.sel) if self.sel is not None else None
         if not s:
@@ -788,32 +812,60 @@ class TrackerProvider(Provider):
         p = self.next_pass(s["id"])
         rows = []
         if not p:
-            plot["msg"] = "Sem passagens nas próximas 24 h"
+            plot["msg"] = ("Sem posição (GPS sem fix)" if not self.position() else
+                           "A calcular as passagens..." if self._calc_busy or not self.calc_t else
+                           "Sem passagens nas próximas 24 h")
         else:
             try:
                 ser = self._series(s["id"], p["rise"], p["set"], max(5.0, (p["set"] - p["rise"]) / 90))
                 plot["path"] = [[round(a, 1), round(max(0.0, e), 1)] for a, e in zip(ser["az"], ser["el"])]
                 plot["pathcol"] = ccol
-                R = side / 2 - 4
+                # horas junto às pontas do trajeto, puxadas para dentro do disco (não ficam por cima uma da outra)
+                R = min(W, H) / 2 - 4
+                cx, cy = W / 2, H / 2
+
+                def xy(az, el):
+                    rr = (90 - max(0.0, min(90.0, el))) / 90 * (R - 14)
+                    return cx + rr * math.sin(math.radians(az)), cy - rr * math.cos(math.radians(az))
                 texts = []
-                for az, tt, col in ((p["rise_az"], p["rise"], "#3FB950"), (p["set_az"], p["set"], "#FFB000")):
-                    a = math.radians(az)
-                    rr = R - 34     # dentro do horizonte, junto à ponta
-                    x, y = side / 2 + rr * math.sin(a), side / 2 - rr * math.cos(a)
-                    texts.append([round(x), round(y), col, hhmm(tt), "c"])
+                ends = ((plot["path"][0], p["rise"], "#3FB950"), (plot["path"][-1], p["set"], "#FFB000"))
+                for (az, el), tt, col in ends:
+                    x, y = xy(az, el)
+                    dx, dy = cx - x, cy - y
+                    d = math.hypot(dx, dy) or 1
+                    texts.append([round(x + dx / d * 26), round(y + dy / d * 22), col, hhmm(tt), "c"])
                 plot["texts"] = texts
             except Exception as e:
                 log.debug("tracker: céu: %s", e)
-            now = time.time()
             rows.append(["Aparece", f"{hhmm(p['rise'])} · {compass(p['rise_az'])} {p['rise_az']:.0f}°", "ok"])
             rows.append(["Máximo", f"{hhmm(p['tmax'])} · elev. {p['max']:.0f}°"])
             rows.append(["Põe-se", f"{hhmm(p['set'])} · {compass(p['set_az'])} {p['set_az']:.0f}°", "warn"])
-            rows.append(["Duração", mins(p["set"] - max(p["rise"], 0))])
+            rows.append(["Sentido", f"de {compass(p['rise_az'])} para {compass(p['set_az'])}"])
+            rows.append(["Duração", mins(p["set"] - p["rise"])])
+        # os outros satélites no céu agora: a rota da passagem a cinzento e o ponto vazio; o escolhido por cima, cheio
+        now = time.time()
+        others = []
+        for q in self.upcoming():
+            if q["id"] == s["id"] or q["rise"] > now:
+                continue
+            o = self.state(q["id"])
+            if not o or o.get("el", -1) <= 0:
+                continue
+            plot["sats"].append([round(o["az"], 1), round(o["el"], 1), 0, self.info[q["id"]]["name"][:6], 0,
+                                 "#6E7681"])
+            if len(others) < 6:
+                try:
+                    ser = self._series(q["id"], q["rise"], q["set"], max(5.0, (q["set"] - q["rise"]) / 60))
+                    others.append(["#4A5563", [[round(a, 1), round(max(0.0, e), 1)] for a, e in zip(ser["az"], ser["el"])]])
+                except Exception as e:
+                    log.debug("tracker: céu (outros): %s", e)
+        if others:
+            plot["paths"] = others
         st = self.state(s["id"])
         if st and st.get("el", -1) > 0:
             plot["sats"].append([round(st["az"], 1), round(st["el"], 1), 40, s["name"][:6], 1, ccol])
         elif p:
-            plot["msg"] = f"Aparece em {mins(p['rise'] - time.time())}"
+            plot["msg"] = f"Aparece em {mins(p['rise'] - now)}"
         out["rows"] = rows
         return out
 
@@ -866,7 +918,7 @@ class TrackerProvider(Provider):
         self.rx = {"sid": sid, "i": i, "f": f, "mode": mode, "proc": proc, "off": 0, "dop_t": 0.0}
         self.rx_st, self.wf_hz = {}, 125.0
         self.wf.clear()
-        self._link().send({"t": "stream", "on": True}, raw=True)
+        self._link().send({"t": "stream", "on": True, "ms": 600}, raw=True)   # fila de 600 ms: folga para o Wi-Fi
         self._send_dop()
         threading.Thread(target=self._read, args=(proc,), daemon=True, name="satrx").start()
         threading.Thread(target=self._keep, args=(proc,), daemon=True, name="satrx-dop").start()
@@ -885,15 +937,22 @@ class TrackerProvider(Provider):
     def _send_dop(self) -> None:
         """Curva do Doppler (de 2 em 2 s, 20 min para a frente) para o satrxd interpolar."""
         rx = self.rx
-        if not rx or "rr" not in (self.state(rx["sid"]) or {}):
+        if not rx:
             return
         now = time.time()
+        if not self.dop_on:   # frequência fixa: a relatada, sem correção
+            self._cmd({"dop": []})
+            rx["dop_t"] = now
+            return
+        if "rr" not in (self.state(rx["sid"]) or {}):
+            return
         try:
             ser = self._series(rx["sid"], now - 4, now + 1200, 2)
         except Exception as e:
             log.debug("tracker: doppler: %s", e)
             return
-        dop = [[round(float(t), 1), round(float(-rx["f"] * r * 1000 / C), 1)] for t, r in zip(ser["t"], ser["rr"])]
+        f = rx["f"] + rx.get("off", 0)   # a frequência que se está a ouvir (com o desvio manual)
+        dop = [[round(float(t), 1), round(float(-f * r * 1000 / C), 1)] for t, r in zip(ser["t"], ser["rr"])]
         self._cmd({"dop": dop})
         rx["dop_t"] = now
 
@@ -963,30 +1022,55 @@ class TrackerProvider(Provider):
 
     # ---- cascata
     def render_wf(self) -> dict:
+        """Cascata por cima e, ao rolar para cima, um cartão por frequência (tocar ouve-a; na que se ouve, pára)."""
         W, H = self.app.canvas_area()
         plot = {"w": W, "h": self.WF_H, "center": False, "cross": False, "pts": []}
         out = {"tpl": "plot", "title": "Tracker · Espectro", "plot": plot}
         rx = self.rx
-        if not rx:
-            plot["msg"] = "Toque em Ouvir na página do satélite"
-            s = self.info.get(self.sel) if self.sel is not None else None
-            if s and s["tx"]:
-                b = {"id": "play:0", "label": f"Ouvir {fmt_f(s['tx'][0]['f'])} {s['tx'][0]['mode']}", "color": "ok"}
-                conf = self._busy_confirm()
-                if conf:
-                    b["confirm"] = conf
-                out["buttons"] = [b]
+        sid = rx["sid"] if rx else self.sel
+        s = self.info.get(sid) if sid is not None else None
+        if not s:
+            plot["msg"] = "Escolha um satélite na Lista"
             return out
-        s = self.info[rx["sid"]]
         out["title"] = f"Tracker · {s['name']} · Espectro"
-        plot["live"] = True
-        plot["ctrl"] = [["off-", "bl", "\u22121k"], ["off+", "br", "+1k"],
-                        ["fin-", "l", "\u2212100"], ["fin+", "r", "+100"], ["off0", "b", "0"]]
-        self._ensure_wf()
-        out["buttons"] = [{"id": "vol-", "label": "Vol −", "color": "#30363D"},
-                          {"id": "vol+", "label": "Vol +", "color": "#30363D"},
-                          {"id": "stop", "label": "Parar", "color": "err"}]
+        if rx:
+            plot["live"] = True
+            plot["ctrl"] = [["off-", "bl", "\u22121k"], ["off+", "br", "+1k"],
+                            ["fin-", "l", "\u2212100"], ["fin+", "r", "+100"], ["off0", "b", "0"]]
+            self._ensure_wf()
+            out["buttons"] = [{"id": "dop", "label": "Doppler" if self.dop_on else "Freq. fixa",
+                               "color": "#7EE2B8" if self.dop_on else "#B9A4FF"},
+                              {"id": "vol-", "label": "Vol \u2212", "color": "#8CC8FF"},
+                              {"id": "vol+", "label": "Vol +", "color": "#8CC8FF"},
+                              {"id": "stop", "label": "Parar", "color": STOP}]
+        else:
+            plot["msg"] = "Deslize para cima e toque numa frequência"
+        out["items"] = self._tx_cards(s)
         return out
+
+    def _tx_cards(self, s: dict) -> list[dict]:
+        st = self.state(s["id"])
+        dop_k = -st["rr"] / C * 1000 if st and "rr" in st and st.get("el", -1) > -5 else None   # Doppler relativo (Hz por Hz)
+        conf = "" if self.rx else self._busy_confirm()
+        cards = []
+        for i, tx in enumerate(s["tx"]):
+            f = fmt_f(tx["f"]) + (f"–{fmt_f(tx['hi'])[-3:]}" if tx.get("hi") else "")
+            playing = bool(self.rx and self.rx["sid"] == s["id"] and self.rx["i"] == i)
+            sub = tx["what"]
+            if tx.get("up"):
+                sub += f" · subida {fmt_f(tx['up'])}"
+            if dop_k is not None:
+                sub += f" · Doppler {tx['f'] * dop_k / 1000:+.1f} kHz".replace(".", ",")
+            voice = tx["mode"].upper() in VOICE
+            c = {"id": f"tx:{i}", "label": f"{f} MHz · {tx['mode']}", "sub": sub,
+                 "right": "A ouvir" if playing else "Ouvir",
+                 "color": "#58A6FF" if playing else ("#E6EDF3" if voice else "#8B98A5")}
+            if playing:
+                c["bg"] = "#172638"
+            elif conf:
+                c["confirm"] = conf
+            cards.append(c)
+        return cards
 
     def _page_shown(self) -> int | None:
         a = self._sess or self.app
@@ -1018,7 +1102,7 @@ class TrackerProvider(Provider):
             except Exception:
                 log.exception("tracker: cascata")
                 time.sleep(1)
-            time.sleep(max(0.05, 0.3 - (time.monotonic() - t0)))
+            time.sleep(max(0.05, 0.5 - (time.monotonic() - t0)))   # 2 quadros/s: menos trabalho no cubo (o áudio vai primeiro)
 
     def _wf_jpeg(self) -> bytes | None:
         import numpy as np
@@ -1061,7 +1145,8 @@ class TrackerProvider(Provider):
         d.rectangle((xa, AX, xb, AX + 6), fill=(255, 176, 0))
         d.line((x, AX, x, H), fill=(255, 176, 0))
         lvl, nf = self.rx_st.get("lvl"), self.rx_st.get("nf")
-        txt = f"{rx['mode'].upper()}  Doppler {self.rx_st.get('dop', 0) / 1000:+.2f} kHz"
+        txt = (f"{rx['mode'].upper()}  Doppler {self.rx_st.get('dop', 0) / 1000:+.2f} kHz" if self.dop_on else
+               f"{rx['mode'].upper()}  frequência fixa (sem Doppler)")
         if rx.get("off"):
             txt += f"  desvio {rx['off']:+d} Hz"
         if lvl is not None:
@@ -1070,7 +1155,7 @@ class TrackerProvider(Provider):
         d.rounded_rectangle((W / 2 - tw / 2 - 6, AX + 10, W / 2 + tw / 2 + 6, AX + 28), 6, fill=(0, 0, 0))
         d.text((W / 2 - tw / 2, AX + 12), txt, font=font, fill=(230, 237, 243))
         buf = io.BytesIO()
-        canvas.save(buf, "JPEG", quality=70)
+        canvas.save(buf, "JPEG", quality=60)
         return buf.getvalue()
 
     def _send_jpg(self, data: bytes) -> bool:
@@ -1093,6 +1178,18 @@ class TrackerProvider(Provider):
 
     # ---- toques
     def on_tap(self, item_id: str):
+        if item_id.startswith("tx:"):
+            sid = self.rx["sid"] if self.rx else self.sel
+            s = self.info.get(sid) if sid is not None else None
+            i = int(item_id[3:])
+            if not s or i >= len(s["tx"]):
+                return None
+            if self.rx and self.rx["sid"] == sid and self.rx["i"] == i:
+                self.app.run_bg(self.stop_rx)
+                return ("Receção parada", "info")
+            self.app.run_bg(lambda: (self.listen(sid, i), self.app.events.put(("refresh", None))))
+            tx = s["tx"][i]
+            return (f"A ouvir {s['name']} {fmt_f(tx['f'])} {tx['mode']}", "ok")
         if item_id == "cal":
             if self.calibrating:
                 return ("Já a calibrar...", "info")
@@ -1107,7 +1204,7 @@ class TrackerProvider(Provider):
             sid = int(item_id[1:])
             if sid in self.info:
                 self.sel, self._view, self.zoom = sid, None, None
-                self.app.page[self.node["id"]] = self.P_INFO
+                self.app.page[self.node["id"]] = self.P_SKY
                 self.app.show()
         return None
 
@@ -1128,7 +1225,14 @@ class TrackerProvider(Provider):
             step = {"off-": -1000, "off+": 1000, "fin-": -100, "fin+": 100}.get(btn_id)
             self.rx["off"] = 0 if step is None else self.rx["off"] + step
             self._cmd({"off": self.rx["off"]})
+            self.app.run_bg(self._send_dop)   # o Doppler depende da frequência ouvida
             return (f"Desvio {self.rx['off']:+d} Hz" if self.rx["off"] else "Sem desvio", "info")
+        if btn_id == "dop":
+            self.dop_on = not self.dop_on
+            self.cal["dop_on"] = self.dop_on
+            self._save_cal()
+            self.app.run_bg(self._send_dop)
+            return ("A seguir o Doppler" if self.dop_on else "Frequência fixa: a relatada, sem Doppler", "info")
         if btn_id in ("vol-", "vol+"):
             self._link().send({"t": "vol", "d": 10 if btn_id == "vol+" else -10}, raw=True)
             return None
@@ -1165,6 +1269,14 @@ def _split(pts: list[tuple[float, float]], W: float) -> list[list[tuple[float, f
     if cur:
         out.append(cur)
     return out
+
+
+def _chevron(p: tuple[float, float], ang: float, size: float) -> str:
+    """Seta (duas pernas) em p, a apontar no ângulo ang (radianos, eixo y do ecrã para baixo)."""
+    x, y = p
+    a1, a2 = ang + math.radians(150), ang - math.radians(150)
+    return "".join(enc_px(*q) for q in ((x + size * math.cos(a1), y + size * math.sin(a1)), (x, y),
+                                        (x + size * math.cos(a2), y + size * math.sin(a2))))
 
 
 def _cmap():

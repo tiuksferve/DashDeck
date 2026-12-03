@@ -315,6 +315,43 @@ bool sd_handle(const cJSON *msg, link_via_t via)
         reply(via, o);
         return true;
     }
+    if (!strcmp(t, "get")) {   // {"t":"get","path":"x","off":n,"len":k} -> {"t":"get","path","off","size","data","eof"}
+        cJSON *o = status("get", false, NULL);
+        const cJSON *jo = cJSON_GetObjectItem(msg, "off"), *jl = cJSON_GetObjectItem(msg, "len");
+        long off = cJSON_IsNumber(jo) ? (long)jo->valuedouble : 0;
+        int len = cJSON_IsNumber(jl) ? jl->valueint : 3072;
+        if (len < 1) len = 1;
+        if (len > 4096) len = 4096;   // ~5,5 KB em base64: cabe numa linha
+        if (rel) cJSON_AddStringToObject(o, "path", rel);
+        cJSON_AddNumberToObject(o, "off", (double)off);
+        FILE *f = (s_ok && sd_path(rel, p, sizeof(p))) ? fopen(p, "rb") : NULL;
+        if (!f) {
+            cJSON_AddStringToObject(o, "err", s_ok ? "não existe" : "sem cartão");
+            reply(via, o);
+            return true;
+        }
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        fseek(f, off, SEEK_SET);
+        unsigned char *raw = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+        size_t n = raw ? fread(raw, 1, len, f) : 0;
+        fclose(f);
+        size_t blen = 0;
+        unsigned char *b64 = raw ? heap_caps_malloc(n * 4 / 3 + 8, MALLOC_CAP_SPIRAM) : NULL;
+        if (b64 && mbedtls_base64_encode(b64, n * 4 / 3 + 8, &blen, raw, n) == 0) {
+            b64[blen] = 0;
+            cJSON_ReplaceItemInObject(o, "ok", cJSON_CreateTrue());
+            cJSON_AddNumberToObject(o, "size", (double)size);
+            cJSON_AddStringToObject(o, "data", (const char *)b64);
+            cJSON_AddBoolToObject(o, "eof", off + (long)n >= size);
+        } else {
+            cJSON_AddStringToObject(o, "err", "sem memória");
+        }
+        heap_caps_free(raw);
+        heap_caps_free(b64);
+        reply(via, o);
+        return true;
+    }
     if (!strcmp(t, "rm")) {
         bool ok = s_ok && sd_path(rel, p, sizeof(p)) && (unlink(p) == 0 || rmdir(p) == 0);
         cJSON *o = status("rm", ok, ok ? NULL : "não apagado");

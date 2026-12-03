@@ -21,6 +21,7 @@ void audio_stream(bool on);
 void audio_stream_push(const uint8_t *pcm, size_t len);
 int audio_stream_ms(void);                  // áudio na fila (ms)
 uint32_t audio_stream_bytes(void);          // bytes recebidos desde a última chamada
+uint32_t audio_stream_under(void);          // falhas (fila vazia a meio) desde que ligou
 void audio_mic_local(bool on);             // ler o microfone só para o cubo (varanda), sem enviar ao host
 float audio_mic_db(void);                  // último nível (dBFS); -120 sem leitura
 float audio_mic_peak_db(void);             // pico mais alto desde a última chamada (dBFS; palmas)

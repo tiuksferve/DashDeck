@@ -40,6 +40,8 @@
 #include "varanda.h"
 #include "snn.h"
 #include "radio.h"
+#include "games.h"
+#include "esp_random.h"
 #include "src/misc/cache/instance/lv_image_cache.h"   // lv_image_cache_drop (emojis)
 #include "src/misc/lv_text_private.h"                // lv_text_get_encoded_length (contador do teclado)
 
@@ -131,6 +133,7 @@ static lv_obj_t *s_pomo;          // ecrã do Pomodoro (cubo girado para a direi
 static lv_obj_t *s_var;           // varanda do Romeu (box da tela inicial)
 static lv_obj_t *s_snn;           // box SNN (rede de neurónios de impulsos)
 static lv_obj_t *s_radio;         // box Rádio (FM pelo SDR do uConsole)
+static lv_obj_t *s_game_obj;      // Jogos (Labirinto, Foguete, Ritmo, Pesca)
 static bool s_var_want;           // o cubo está girado para a esquerda (abre quando houver imagens)
 static bool s_rot_test;           // aberto por mensagem de teste: o IMU em pé não o fecha
 static bool s_notif_local;       // alarme/temporizador do próprio cubo: o toque só cala, não vai ao host
@@ -325,7 +328,7 @@ static uint32_t s_pf_dn;    // desenhos de quadros (perf)
 static int64_t s_pf_draw;   // tempo total desses desenhos (us)
 static void screen_cover(void)
 {
-    bool want = s_about || s_pomo || s_var || s_snn || s_radio;
+    bool want = s_about || s_pomo || s_var || s_snn || s_radio || s_game_obj;
     if (want && !s_blank) {
         s_blank = lv_obj_create(NULL);
         lv_obj_remove_style_all(s_blank);
@@ -1380,6 +1383,8 @@ static void build_menu(const cJSON *scr)
     }
 }
 
+static void list_card(lv_obj_t *parent, const cJSON *it);
+
 static void build_list(const cJSON *scr)
 {
     lv_obj_set_flex_flow(s_body, LV_FLEX_FLOW_COLUMN);
@@ -1393,8 +1398,14 @@ static void build_list(const cJSON *scr)
         return;
     }
     const cJSON *it;
-    cJSON_ArrayForEach(it, items) {
-        lv_obj_t *c = box(s_body, color_of(jstr(it, "bg"), C_CARD), 18);
+    cJSON_ArrayForEach(it, items) list_card(s_body, it);
+}
+
+// um cartão da lista (label, sub, right, color, bg, id, confirm); também por baixo de um plot ("items")
+static void list_card(lv_obj_t *parent, const cJSON *it)
+{
+    {
+        lv_obj_t *c = box(parent, color_of(jstr(it, "bg"), C_CARD), 18);
         lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
         lv_obj_set_style_pad_hor(c, 18, 0);
         lv_obj_set_style_pad_ver(c, 12, 0);
@@ -1484,6 +1495,9 @@ static void plot_drag(bool on)
     if (!on && s_rebuild_pending) lv_async_call(rebuild_async, NULL);
 }
 
+static bool s_btns_done;   // o build_plot já pôs os botões (antes dos cartões)
+static void build_buttons(const cJSON *scr);
+
 static void build_plot(const cJSON *scr)
 {
     static const plot_env_t env = {.alloc = buf_add, .color = color_of, .screen_id = ui_screen_id,
@@ -1495,8 +1509,59 @@ static void build_plot(const cJSON *scr)
     lv_obj_set_flex_flow(s_body, beside ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_gap(s_body, 10, 0);
     plot_create(s_body, p, &env);
-    if (beside) build_kv_in(s_body, scr, rest);
+    const cJSON *leg = cJSON_GetObjectItem(p, "legend");
+    if (beside && cJSON_GetArraySize(leg) > 0) {
+        // coluna da direita: os dados (kv) e, por baixo, as legendas ("legend": [{"t", "items": [[cor, texto, cheio]]}])
+        lv_obj_t *col = box(s_body, C_BG, 0);
+        lv_obj_set_size(col, rest, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_gap(col, 10, 0);
+        build_kv_in(col, scr, rest);   // largura em px: o cartão sabe que é estreito (chave por cima do valor)
+        const cJSON *g;
+        cJSON_ArrayForEach(g, leg) {
+            lv_obj_t *c = box(col, C_CARD, 18);
+            lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
+            lv_obj_set_style_pad_all(c, 12, 0);
+            lv_obj_set_style_pad_left(c, 16, 0);
+            lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_style_pad_row(c, 4, 0);
+            lv_obj_t *t = label(c, jstr(g, "t"), &deck_font_16, C_SUB);
+            lv_obj_set_width(t, lv_pct(100));
+            // "row": true põe os itens lado a lado (poupa altura na coluna estreita)
+            lv_obj_t *holder = c;
+            if (cJSON_IsTrue(cJSON_GetObjectItem(g, "row"))) {
+                holder = box(c, C_CARD, 0);
+                lv_obj_set_size(holder, lv_pct(100), LV_SIZE_CONTENT);
+                lv_obj_set_flex_flow(holder, LV_FLEX_FLOW_ROW_WRAP);
+                lv_obj_set_style_pad_gap(holder, 10, 0);
+            }
+            const cJSON *it;
+            cJSON_ArrayForEach(it, cJSON_GetObjectItem(g, "items")) {
+                lv_obj_t *r = box(holder, C_CARD, 0);
+                lv_obj_set_size(r, holder == c ? lv_pct(100) : LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+                lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+                lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+                lv_obj_set_style_pad_gap(r, holder == c ? 10 : 6, 0);
+                uint32_t cc = color_of(cJSON_GetStringValue(cJSON_GetArrayItem(it, 0)), C_TEXT);
+                const cJSON *jf = cJSON_GetArrayItem(it, 2);
+                bool fill = !jf || cJSON_IsTrue(jf) || (cJSON_IsNumber(jf) && jf->valueint);
+                lv_obj_t *d = box(r, fill ? cc : C_CARD, LV_RADIUS_CIRCLE);
+                lv_obj_set_size(d, 12, 12);
+                lv_obj_set_style_border_width(d, fill ? 0 : 2, 0);
+                lv_obj_set_style_border_color(d, lv_color_hex(cc), 0);
+                label(r, cJSON_GetStringValue(cJSON_GetArrayItem(it, 1)), &deck_font_16, C_TEXT);
+            }
+        }
+    } else if (beside) build_kv_in(s_body, scr, rest);
     else build_kv_in(s_body, scr, lv_pct(100));
+    // "items": cartões por baixo (rolar para cima para os ver; Tracker: as frequências), com os botões antes deles
+    const cJSON *items = cJSON_GetObjectItem(scr, "items");
+    if (!beside && cJSON_GetArraySize(items) > 0) {
+        build_buttons(scr);
+        s_btns_done = true;
+        const cJSON *it;
+        cJSON_ArrayForEach(it, items) list_card(s_body, it);
+    }
 }
 
 
@@ -1982,7 +2047,8 @@ static void build_body(const cJSON *scr)
         lv_obj_set_width(l, lv_pct(100));
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     }
-    build_buttons(scr);
+    if (!s_btns_done) build_buttons(scr);
+    s_btns_done = false;
 }
 
 // Mostra s_screen. fresh = tela nova (com animação de entrada).
@@ -3465,6 +3531,233 @@ static void radio_show(void)
     link_send_event("radio", "open", "1", NULL, NULL);
 }
 
+
+// ---------------------------------------------------------------------------- Jogos (games.h)
+// Labirinto, Foguete, Ritmo e Pesca: cada jogo desenha o ecrã inteiro (480x424) e recebe aqui, a cada 15 ms, a
+// inclinação filtrada (com o nível medido em média de 0,3 s ao abrir, em Novo e em Nivelar), o giroscópio, o
+// microfone (nível, pico e ruído de fundo), as batidas do IMU e o toque. Barra: ✕, Novo, Nivelar e o estado.
+static const game_t *const GAMES[] = {&GAME_MAZE, &GAME_ROCKET, &GAME_RHYTHM, &GAME_FISH};
+static const game_t *s_gm;          // jogo aberto
+static fr_t s_game_fr;
+static uint16_t *s_game_buf;
+static lv_timer_t *s_game_tm;
+static lv_obj_t *s_game_lbl;
+static int64_t s_game_t0, s_game_last;
+static float s_game_fx, s_game_fy, s_game_sx, s_game_sy, s_game_ax0, s_game_ay0, s_game_mbase;
+static int s_game_cal;              // leituras que faltam para o nível
+static volatile int s_game_knock;   // batida pendente (de ui_imu_event)
+static struct { bool down, pressed, released; int x, y; } s_game_touch;
+#define GAME_CAL_N 20
+
+static void game_draw_fn(fr_t *f, uint32_t *buf, int stride)
+{
+    if (s_gm) s_gm->draw(s_game_buf, f->t);
+    uint16_t *o = (uint16_t *)buf;
+    for (int y = 0; y < GAME_H; y++) memcpy(&o[y * stride], &s_game_buf[y * GAME_W], GAME_W * 2);
+}
+
+static void game_calibrate(void)
+{
+    s_game_sx = s_game_sy = 0;
+    s_game_cal = GAME_CAL_N;
+}
+
+static void game_restart(void)
+{
+    imu_info_t im;
+    imu_get(&im);
+    s_game_fx = im.ax;
+    s_game_fy = im.ay;
+    s_game_ax0 = im.ax;
+    s_game_ay0 = im.ay;
+    game_calibrate();
+    ANIM(s_gm->start(esp_random()));
+}
+
+static void game_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_gm) return;
+    int64_t now = esp_timer_get_time();
+    game_in_t in = {0};
+    in.dt = s_game_last ? (now - s_game_last) / 1e6f : 0.015f;
+    s_game_last = now;
+    imu_info_t im;
+    imu_get(&im);
+    s_game_fx += (im.ax - s_game_fx) * 0.3f;   // passa-baixo (~45 ms): um pico do sensor não empurra nada
+    s_game_fy += (im.ay - s_game_fy) * 0.3f;
+    if (s_game_cal > 0) {
+        s_game_sx += im.ax;
+        s_game_sy += im.ay;
+        if (--s_game_cal == 0) {
+            s_game_ax0 = s_game_sx / GAME_CAL_N;
+            s_game_ay0 = s_game_sy / GAME_CAL_N;
+        }
+    } else {
+        // eixos do IMU: +x direita, +y cima (em pé), +z para fora do ecrã; a inclinação "rola" para onde desce
+        in.tx = -(s_game_fx - s_game_ax0);
+        in.ty = s_game_fy - s_game_ay0;
+        if (fabsf(in.tx) < 0.25f) in.tx = 0;
+        if (fabsf(in.ty) < 0.25f) in.ty = 0;
+    }
+    in.ax = s_game_fx;
+    in.ay = s_game_fy;
+    in.az = im.az;
+    in.gx = im.gx;
+    in.gy = im.gy;
+    in.gz = im.gz;
+    if (s_gm->mic) {
+        in.mic_db = audio_mic_db();
+        in.mic_peak = audio_mic_peak_db();
+        if (s_game_mbase == 0 || s_game_mbase < -119) s_game_mbase = in.mic_db;
+        // ruído de fundo: desce depressa, sobe devagar
+        s_game_mbase += (in.mic_db - s_game_mbase) * (in.mic_db < s_game_mbase ? 0.2f : 0.003f);
+        in.mic_base = s_game_mbase;
+    } else {
+        in.mic_db = in.mic_peak = in.mic_base = -120;
+    }
+    in.knock = s_game_knock;
+    s_game_knock = 0;
+    in.touch = s_game_touch.down;
+    in.pressed = s_game_touch.pressed;
+    in.released = s_game_touch.released;
+    in.x = s_game_touch.x;
+    in.y = s_game_touch.y;
+    s_game_touch.pressed = s_game_touch.released = false;
+    ANIM(s_gm->step(&in));
+    float el = (now - s_game_t0) / 1e6f;
+    if (fr_step(&s_game_fr, el, 0.03f)) fr_submit(&s_game_fr, el);
+    static int64_t lbl_t;
+    if (now - lbl_t > 100000) {
+        lbl_t = now;
+        char txt[48];
+        ANIM(s_gm->status(txt, sizeof(txt)));
+        lv_label_set_text(s_game_lbl, txt);
+    }
+    lv_display_trigger_activity(NULL);   // a jogar não escurece
+}
+
+static void game_touch_ev(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_point_t pt;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    if (pt.y >= GAME_H) return;   // a barra tem os seus botões
+    s_game_touch.x = pt.x;
+    s_game_touch.y = pt.y;
+    if (code == LV_EVENT_PRESSED) {
+        s_game_touch.down = true;
+        s_game_touch.pressed = true;
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_game_touch.down = false;
+        s_game_touch.released = true;
+    }
+}
+
+static void game_hide(void);
+static void game_close_cb(lv_event_t *e)
+{
+    (void)e;
+    game_hide();
+}
+
+static void game_new_cb(lv_event_t *e)
+{
+    (void)e;
+    game_restart();
+}
+
+static void game_level_cb(lv_event_t *e)
+{
+    (void)e;
+    game_calibrate();
+    toast_nolock("Nível: a posição de agora", "info");
+}
+
+static lv_obj_t *game_bar_btn(lv_obj_t *bar, const char *txt, int x, int w, lv_event_cb_t cb)
+{
+    lv_obj_t *b = box(bar, 0x2A2350, 12);
+    lv_obj_set_size(b, w, 42);
+    lv_obj_set_pos(b, x, 7);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x463B73), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(label(b, txt, &deck_font_20, C_TEXT));
+    return b;
+}
+
+static void game_hide(void)
+{
+    if (!s_game_obj) return;
+    link_send_event("game", "open", "0", NULL, NULL);
+    if (s_game_tm) lv_timer_delete(s_game_tm);
+    s_game_tm = NULL;
+    if (s_gm && s_gm->mic) audio_mic_local(false);
+    fr_close(&s_game_fr);
+    lv_obj_delete(s_game_obj);
+    s_game_obj = s_game_lbl = NULL;
+    s_gm = NULL;
+    ANIM(anim_out16(s_game_buf, false));
+    heap_caps_free(s_game_buf);
+    s_game_buf = NULL;
+    screen_cover();
+}
+
+static void game_show(const char *id)
+{
+    const game_t *g = NULL;
+    for (size_t i = 0; i < sizeof(GAMES) / sizeof(GAMES[0]); i++)
+        if (!strcmp(GAMES[i]->id, id)) g = GAMES[i];
+    if (!g) return;
+    if (s_game_obj) game_hide();
+    s_game_buf = heap_caps_malloc(GAME_W * GAME_H * 2, MALLOC_CAP_SPIRAM);
+    if (!s_game_buf) {
+        toast_nolock("Sem memória para o jogo", "err");
+        return;
+    }
+    s_gm = g;
+    ANIM(anim_out16(s_game_buf, true));
+    game_restart();
+    s_game_obj = box(lv_layer_top(), 0x000000, 0);
+    lv_obj_set_size(s_game_obj, W, H);
+    lv_obj_add_flag(s_game_obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_game_obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_remove_flag(s_game_obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_game_obj, game_touch_ev, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_game_obj, game_touch_ev, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_game_obj, game_touch_ev, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_game_obj, game_touch_ev, LV_EVENT_PRESS_LOST, NULL);
+    if (!fr_open(&s_game_fr, s_game_obj, W, GAME_H, game_draw_fn)) {
+        lv_obj_delete(s_game_obj);
+        s_game_obj = NULL;
+        s_gm = NULL;
+        ANIM(anim_out16(s_game_buf, false));
+        heap_caps_free(s_game_buf);
+        s_game_buf = NULL;
+        return;
+    }
+    lv_obj_t *bar = box(s_game_obj, 0x0B0E1A, 0);
+    lv_obj_set_size(bar, W, H - GAME_H);
+    lv_obj_set_pos(bar, 0, GAME_H);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    game_bar_btn(bar, LV_SYMBOL_CLOSE, 14, 52, game_close_cb);
+    game_bar_btn(bar, "Novo", 74, 84, game_new_cb);
+    if (g->level) game_bar_btn(bar, "Nivelar", 166, 100, game_level_cb);
+    s_game_lbl = label(bar, "", &deck_font_20, 0xFFE27A);
+    lv_obj_align(s_game_lbl, LV_ALIGN_RIGHT_MID, -14, 0);
+    memset(&s_game_touch, 0, sizeof(s_game_touch));
+    s_game_knock = 0;
+    s_game_mbase = 0;
+    if (g->mic) audio_mic_local(true);
+    s_game_last = 0;
+    s_game_t0 = esp_timer_get_time();
+    s_game_tm = lv_timer_create(game_tick, 15, NULL);
+    game_tick(NULL);
+    screen_cover();
+    link_send_event("game", "open", g->id, NULL, NULL);
+}
+
 bool ui_rotated_open(void)
 {
     return s_pomo && !s_rot_test;   // a varanda já não abre pela rotação (é uma box)
@@ -3474,6 +3767,10 @@ void snn_imu(int ev);
 void ui_imu_event(int ev)
 {
     // ev: 1 batida (topo/frente), 3 batida do lado esquerdo, 4 do lado direito, 2 agitar
+    if (s_game_obj) {   // a jogar, as batidas e os abanões são do jogo
+        s_game_knock = ev;
+        return;
+    }
     if (s_var) varanda_event(ev == 2 ? VEV_SHAKE : VEV_KNOCK, 0, 0, NULL, NULL);
     snn_imu(ev);
     radio_imu(ev);
@@ -3481,6 +3778,7 @@ void ui_imu_event(int ev)
 
 void ui_orient(int ori)
 {
+    if (s_game_obj) return;   // a jogar o cubo inclina-se e roda: não abre o Pomodoro
     if (!bsp_display_lock(500)) return;
     s_rot_test = false;
     if (ori == 1) pomo_show();   // girado à direita: Pomodoro; à esquerda já não abre a varanda (é uma box)
@@ -4037,6 +4335,8 @@ static void send_stats(void)
     cJSON_AddNumberToObject(o, "bat", p.percent);
     cJSON_AddNumberToObject(o, "mv", p.mv);
     cJSON_AddBoolToObject(o, "usb", p.usb);
+    cJSON_AddNumberToObject(o, "aq", audio_stream_ms());      // áudio contínuo: fila (ms) e falhas
+    cJSON_AddNumberToObject(o, "au", audio_stream_under());
     link_send(o);
     cJSON_Delete(o);
 }
@@ -4332,6 +4632,14 @@ static void ui_handle_msg(const cJSON *msg, link_via_t via)
             ANIM(varanda_unload());
             if (s_var_want) var_show();
         }
+    }
+    else if (!strcmp(t, "game")) {   // Jogos: {"t":"game","show":"labirinto|foguete|ritmo|pesca"} ou "show":false
+        const cJSON *sh = cJSON_GetObjectItem(msg, "show");
+        if (cJSON_IsString(sh)) game_show(sh->valuestring);
+        if (cJSON_IsFalse(sh)) game_hide();
+        if (s_game_obj && cJSON_IsTrue(cJSON_GetObjectItem(msg, "new"))) game_restart();
+        const cJSON *kn = cJSON_GetObjectItem(msg, "knock");   // testes: batida simulada
+        if (s_game_obj && cJSON_IsNumber(kn)) s_game_knock = kn->valueint;
     }
     else if (!strcmp(t, "radio")) {   // {"t":"radio","show":bool} e o estado do dashd (radio.h); "page": testes
         const cJSON *sh = cJSON_GetObjectItem(msg, "show");

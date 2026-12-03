@@ -26,6 +26,8 @@
 - **Mapas na primeira vez:** cada área e zoom precisam de internet uma vez; depois ficam em cache. A CARTO deixou de servir sem chave de API, por isso os estilos usam a Esri e o OSM.
 - **Texto:** as fontes têm ASCII e Latin-1 (português completo). Os emojis aparecem como imagens (até 48 diferentes ao mesmo tempo); outros alfabetos (grego, cirílico…) são removidos ou trocados.
 - **Relógio:** as nuvens, as estrelas e o reflexo do lago só mudam quando a cena é refeita (a cada 5 min); só a chuva, a neve e os relâmpagos são animados no ESP. Os gestos do relógio são medidos do toque ao soltar (24 px), sem o detetor do LVGL.
+- **Tracker de satélites:** a escuta ainda não foi provada numa passagem forte (só a cadeia com estações FM e sinais sintéticos, e passagens fracas sem sinal visível). Com a antena pequena do uConsole só as passagens altas se devem ouvir. A calibração pelas estações FM deixa um resto de ±1–2 ppm (as estações têm desvios próprios): em CW e SSB é preciso afinar com ±100 Hz. O skyfield do Debian não funciona com o numpy 2 do `~/.local`, por isso as órbitas usam o `sgp4` diretamente (conferidas com o skyfield noutro ambiente: 0,001°).
+- **Áudio do Rádio e do Tracker:** só na rede de casa; pelo relay da Internet não há áudio.
 - **Uma linha JSON tem até 8 KB.** Por isso a lista de nós mostra 30.
 - **Perfis da AIO:** aplicar um perfil só foi testado no caminho "já está ativo"; a sequência completa (parar, desligar, ligar, arrancar serviços) não foi corrida no hardware.
 - **Rotas dos voos:** vêm do adsbdb.com e, quando falta, do hexdb.io, bases feitas por voluntários; algumas faltam e as do hexdb podem ser antigas (mostradas a cinza). O AIS não transmite o porto de saída, só o destino escrito pela tripulação.
