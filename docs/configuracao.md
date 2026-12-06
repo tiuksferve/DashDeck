@@ -48,6 +48,17 @@ o cubo não tem dock. `[keys]` diz o que fazem os botões físicos (`boot`, `use
 da cena "Sobre o DashDeck³" (por baixo dos créditos). No cubo, os itens sem `img` mostram um emoji pelo `icon`;
 o `icon = "mail"` (Meshtastic) é um envelope de 8 bits na cor do item, como o símbolo do DashDeck.
 
+## `[web]`: o DashDeck no navegador
+
+A mesma porta do `[deckd]` serve uma página web (`http://<ip>:8765/web/`) com as telas do cubo, só para a rede
+local e com o token de `~/.config/dashd/web-token`. Ver [web.md](web.md).
+
+| Chave | Padrão | Descrição |
+|---|---|---|
+| `enabled` | `false` | `true` liga a página (o `config.toml` do repositório já a traz ligada) |
+| `exclude` | `["jogos", "snn", "varanda", "config"]` | Ids das boxes que não aparecem na web |
+| `refresh` | `2.0` | Segundos entre atualizações das telas abertas |
+
 ## Itens de menu: `[[menu]]` e `[[menu.items]]`
 
 Campos comuns (`devices = ["deck3"]` ou `["dashdeck"]` mostra o item só nesse ecrã; a box Config é só do DashDeck³):

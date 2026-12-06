@@ -47,8 +47,15 @@ uconsole = ["shares", "apps", "services", "system", "sdr", "shot", "console", "l
 # Box "Satélites" (ícone de satélite): o GPS (mapa do céu) e o Tracker: o mesmo para estas boxes; o resumo é o do GPS.
 satelites = ["gps", "tracker"]
 # Ordem das boxes na tela inicial do cubo (ids; as que faltarem ficam no fim, pela ordem do menu). O C6 não muda.
-order = ["aio", "config", "net", "uconsole", "mesh", "radio", "satelites", "adsb", "ais", "sonde", "camera", "stocks", "relogio",
+order = ["aio", "config", "net", "uconsole", "mesh", "radio", "satelites", "adsb", "ais", "sonde", "camera", "stocks", "relogio", "pomodoro",
          "varanda", "jogos", "snn", "notif"]
+
+# DashDeck Web: as telas do cubo num navegador da rede de casa, em http://<ip do uConsole>:<porta do deckd>/web/
+# (docs/web.md). Pede o token de ~/.config/dashd/web-token na primeira vez (fica num cookie). Só a rede local.
+[web]
+enabled = true
+exclude = ["jogos", "snn", "varanda", "config"]   # boxes que ficam só no cubo
+refresh = 2.0
 
 # Botões do DashDeck³: <botão>_<gesto> = ação
 #   botões: boot (BOOT), user (IO18), pwr (PWR, pelo AXP2101; o toque longo de vários segundos desliga)
@@ -243,6 +250,16 @@ type = "provider"
 provider = "sdr"
 # Monitor do RTL-SDR: alimentação na AIO, dongle, quem o usa, frequência, há quanto tempo e o histórico.
 # "Libertar SDR" pára o serviço (ou fecha o programa) que o tem aberto.
+
+[[menu]]
+id = "pomodoro"
+label = "Pomodoro"
+img = "emoji:🍅"
+color = "#E5534B"
+type = "pomodoro"
+devices = ["deck3"]
+# Pomodoro do cubo (25 min de foco, 5 de pausa, 15 a cada 4 focos). Abre direito pela box (✕ ou BOOT fecham) ou
+# girando o cubo em pé para a direita; a contagem é a mesma e continua com o ecrã fechado.
 
 [[menu]]
 id = "varanda"

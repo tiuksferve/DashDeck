@@ -1,11 +1,13 @@
 # DashDeck: tela auxiliar do uConsole
 
-Um só serviço no uConsole (`dashd`) serve dois ecrãs ao mesmo tempo, com os mesmos módulos:
+Um só serviço no uConsole (`dashd`) serve dois ecrãs e uma página web ao mesmo tempo, com os mesmos módulos:
 
 - **DashDeck:** uma tira de 320×172 ligada por USB-C, ao lado do teclado.
 - **DashDeck³:** um cubo AMOLED 480×480 (ESP32-S3) com bateria, altifalante, microfones e IMU, ligado por Wi-Fi.
   Tem também funções só dele: rádio FM, tracker de satélites, rede neuronal, varanda animada e mais faces de relógio.
   Ver [docs/deck3/](docs/deck3/README.md).
+- **Web:** as mesmas telas do cubo num navegador da rede de casa, adaptadas ao tamanho da janela
+  (computador, tablet ou telemóvel). Ver [docs/web.md](docs/web.md).
 
 Apresentação curta com capturas: [English](docs/presentation.md) · [Português](docs/apresentacao.md)
 
@@ -154,6 +156,7 @@ Só no **DashDeck³**:
 | Relógio do cubo | Faces paisagem (com lago), aurora boreal, cubo (letreiro LED com data e tempo), temporizador e alarme guardados no cubo | ok |
 | Notificações e MeshDeck | Avisos em pixel art por cima de tudo, som das mensagens recebidas (com interruptor) e histórico | ok |
 | Relay | O cubo fora de casa, pela Internet (MQTT com TLS) | ok |
+| Web | As telas do cubo num navegador da rede local, adaptadas à janela: mapas, céus, cascata e som do Tracker, Rádio, Pomodoro, faces do relógio e avisos em pixel art (o código do cubo em WebAssembly). Pomodoro, temporizador e alarme do navegador, independentes do cubo. Ver [docs/web.md](docs/web.md) | novo |
 | Jogos | Quatro jogos de 16 bits no cubo: **Labirinto** (inclinar guia a bola num labirinto de 20×20 gerado ao acaso), **Foguete** (soprar para o microfone liga o motor), **Ritmo** (pancadas nas faces do cubo e toques ao som de chiptune) e **Pesca** (lançar com o cubo, assobiar para atrair, enrolar a rodar o dedo); recordes no cubo | novo |
 
 O que falta e as limitações conhecidas estão em **[docs/pendencias.md](docs/pendencias.md)**.
@@ -168,6 +171,7 @@ O que falta e as limitações conhecidas estão em **[docs/pendencias.md](docs/p
 | [docs/arquitetura.md](docs/arquitetura.md) | Como funciona: firmware, daemon, protocolo serial e a ponte Meshtastic |
 | [docs/pendencias.md](docs/pendencias.md) | O que falta, ideias e limitações conhecidas |
 | [docs/deck3/](docs/deck3/README.md) | O DashDeck³: primeiro arranque, protocolo, arquitetura e a união com o DashDeck |
+| [docs/web.md](docs/web.md) | O DashDeck na web: abrir, token, o que tem e a secção `[web]` |
 
 ## Estrutura
 

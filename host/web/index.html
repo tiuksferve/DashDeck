@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>DashDeck</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <button id="back" class="hbtn" title="Voltar" aria-label="Voltar">&#8249;</button>
+  <div id="title"><span id="thead"></span><span id="tsub"></span></div>
+  <button id="snd" class="hbtn" hidden aria-label="Som">🔊</button>
+  <div id="status"><span id="dot" title="Ligação"></span><span id="stxt"></span></div>
+  <button id="home" class="hbtn" title="Início" aria-label="Início">&#8962;</button>
+</header>
+<main id="body"></main>
+<nav id="pager">
+  <button id="prev" class="pbtn" aria-label="Página anterior">&#8249;</button>
+  <div id="dots"></div>
+  <button id="next" class="pbtn" aria-label="Página seguinte">&#8250;</button>
+</nav>
+<div id="scene" hidden><div id="stage"><canvas id="scv" width="480" height="480"></canvas><div id="sbar" hidden></div><div id="sname" hidden></div></div></div>
+<div id="toasts"></div>
+<div id="notify" hidden></div>
+<div id="modal" hidden>
+  <div class="mbox">
+    <div id="mtext"></div>
+    <div class="mbtns"><button id="mno" class="mb">Cancelar</button><button id="myes" class="mb ok">Confirmar</button></div>
+  </div>
+</div>
+<div id="login" hidden>
+  <form class="mbox" id="lform">
+    <h1>DashDeck</h1>
+    <p>Token de acesso (em <code>~/.config/dashd/web-token</code> no uConsole)</p>
+    <input id="ltok" type="password" autocomplete="current-password" spellcheck="false" autofocus>
+    <div id="lerr"></div>
+    <button class="mb ok" type="submit">Entrar</button>
+  </form>
+</div>
+<div id="cover" hidden><div class="mbox"><p id="ctext"></p><button id="cbtn" class="mb ok">Usar aqui</button></div></div>
+<script src="audio.js"></script>
+<script src="app.js"></script>
+<script src="scenes.js"></script>
+</body>
+</html>

@@ -14,7 +14,7 @@ como processo filho:
                 {"quit": true}
   stdout      quadros  tipo (1 byte) + tamanho (4 bytes, big-endian) + dados:
                 b"A"  áudio PCM 16 bits mono a 16 kHz (100 ms por quadro)
-                b"W"  linha da cascata: float32 LE (Hz por coluna) + bytes 0..255 (dB*2 + 260), centrada na nominal
+                b"W"  linha da cascata: float32 LE (Hz por coluna) + bytes 0..255, centrada na nominal (já com o --ppm)
                 b"S"  estado em JSON: lvl (dB no canal), nf (ruído, dB), dop (Hz), cpu (% de um núcleo);
                       na calibração {"cal": [[Hz, dB do canal, desvio medido em Hz], ...]}
 Cadeia: 1,024 MS/s com a frequência nominal a +256 kHz do centro do SDR (fora do pico DC) -> oscilador (nominal +
@@ -182,7 +182,7 @@ class Rx:
             return
         acc, self.wf_acc, self.wf_n = self.wf_acc / self.wf_n, None, 0
         hz = FS / NFFT
-        c = NFFT // 2 + int(round(OFF / hz))
+        c = NFFT // 2 + int(round((OFF + self.corr) / hz))   # centrada na nominal verdadeira (com o erro do SDR)
         half = int(min(self.span, 200_000) / 2 / hz)
         row = acc[c - half:c + half]
         db = 10 * np.log10(row + 1e-12)

@@ -378,6 +378,8 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
         cJSON_ArrayForEach(g, cJSON_GetObjectItemCaseSensitive(p, "paths")) {
             lv_color_t gc = col(cJSON_GetStringValue(cJSON_GetArrayItem(g, 0)), C_SUB);
             const cJSON *pv;
+            enum { GP_N = 120 };
+            EXT_RAM_BSS_ATTR static int16_t gx_[GP_N], gy_[GP_N];
             int32_t lx = 0, ly = 0, k = 0;
             cJSON_ArrayForEach(pv, cJSON_GetArrayItem(g, 1)) {
                 const cJSON *ja = cJSON_GetArrayItem(pv, 0), *je = cJSON_GetArrayItem(pv, 1);
@@ -387,7 +389,21 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
                 float rr = (90 - el) / 90 * (R - 14);
                 int32_t x = cx + (int32_t)lroundf(rr * sinf(az)), y = cy - (int32_t)lroundf(rr * cosf(az));
                 if (k) line(&layer, lx, ly, x, y, gc, 2);
+                if (k < GP_N) gx_[k] = (int16_t)x, gy_[k] = (int16_t)y;
                 lx = x, ly = y, k++;
+            }
+            // setas do sentido a 1/3 e 2/3 (mais pequenas que as do trajeto escolhido)
+            int n = k < GP_N ? k : GP_N;
+            for (int q = 1; q <= 2 && n > 8; q++) {
+                int i = n * q / 3;
+                float dx = gx_[i + 2 < n ? i + 2 : n - 1] - gx_[i - 2], dy = gy_[i + 2 < n ? i + 2 : n - 1] - gy_[i - 2];
+                float d = sqrtf(dx * dx + dy * dy);
+                if (d < 1) continue;
+                dx /= d, dy /= d;
+                for (int sgn = -1; sgn <= 1; sgn += 2) {
+                    float ex = dx * -0.866f - sgn * dy * 0.5f, ey = sgn * dx * 0.5f + dy * -0.866f;
+                    line(&layer, gx_[i], gy_[i], gx_[i] + (int32_t)lroundf(8 * ex), gy_[i] + (int32_t)lroundf(8 * ey), gc, 2);
+                }
             }
         }
     }

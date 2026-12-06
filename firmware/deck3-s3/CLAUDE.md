@@ -22,6 +22,11 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   (BSP local). A RAM interna é muito justa (referência: heap ~47 KB, maior bloco ~27 KB). Medir com
   `deckctl.py send '{"t":"stats"}'` + `deckctl.py last stats`.
 - **Versão do firmware:** `DECK3_FW_VERSION` em `main/deck.h`.
+- **Web (WebAssembly):** o `anim.c` e o `radio.c` também correm na página web (`host/web/deck.wasm`, cola em
+  `wasm/web.c`, cabeçalhos do ESP trocados em `wasm/stubs/`). Depois de os mudar, recompilar com `wasm/build.sh`
+  (clang + wasi-libc; ver `docs/web.md`). Têm de continuar sem LVGL nem chamadas ao ESP além das que a cola
+  implementa (`audio_get_vol`, `audio_stream_ms`, `power_get`, ...). Testar sem o clang: compilar os mesmos
+  ficheiros com o gcc nativo (o `#ifdef __wasm__` do `web.c` tira os exports) e gravar PPM.
 - **Host:** o `dashd` serve o DashDeck e o DashDeck³ (`host/deck.py`; secções `[deckd]`, `[keys]`, `[about]` do
   `host/config.toml`). O serviço instalado (`systemctl --user restart deckd`) ainda corre o da pasta antiga até à
   fase 6 da união. Testar só o cubo noutra porta: `host/deckd.py --deck-port 18765` e
@@ -179,6 +184,9 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   Romeu a dormir); um novo passa já, o mesmo repete a cada 90 s. O dashd escolhe o mais perto de casa (posição do
   relógio) e, com a varanda aberta, não desliga o receptor ao sair da tela dele (`defer_leave`; desliga quando ela
   fecha). Microfone: todas as janelas contam e o pico fica guardado (`audio_mic_peak_db`): palmas pelo pico.
+- **Box Pomodoro (0.24.0):** `{"t":"pomo","show":true,"box":true}` abre-o direito (`s_pomo_box`: cópia sem rodar,
+  toque nas coordenadas do painel, `pomo_t.close` desenha um ✕ de 8 bits no lugar do tomate). ✕ ou BOOT fecham; o regresso
+  a em pé não o fecha; girar à direita passa ao modo rodado. A contagem é a mesma.
 - **Varanda como box (0.15.0):** já não abre ao rodar o cubo para a esquerda (a direita continua a abrir o Pomodoro).
   Abre-se pela box (dashd `type = "varanda"` → `{"t":"varanda","show":true}`), sem rotação: a cena sobe `VAR_TOP`
   (56) linhas e em baixo fica a barra de rodapé (✕, ADS-B, AIS, Sondas → `{"t":"varanda","rx":...}`; o dashd liga o

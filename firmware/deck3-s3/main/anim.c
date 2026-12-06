@@ -2301,7 +2301,14 @@ void anim_pomo_draw(uint32_t *buf, int w, int h, int stride, float t, const pomo
     uint32_t col = COL[ph], bg = mix(0x06080C, col, 14);
     fill(bg);
     // cabeçalho: tomate, fase, hora e focos de hoje
-    pomo_tomato(28, 22, 4, true);
+    if (p->close) {   // aberto pela box: um ✕ de 8 bits no lugar do tomate (toque fecha)
+        for (int i = 1; i < 9; i++) {
+            rect(28 + i * 4, 22 + i * 4, 8, 4, 0xC8D0DA);
+            rect(28 + (9 - i) * 4, 22 + i * 4, 8, 4, 0xC8D0DA);
+        }
+    } else {
+        pomo_tomato(28, 22, 4, true);
+    }
     pfont_draw(buf, w, h, stride, NAME[ph], 80, 30, 4, col, 0, -1);
     B = buf; BW = w; BH = h; BS = stride;
     if (p->clock) {

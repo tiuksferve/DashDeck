@@ -124,6 +124,7 @@ typedef struct {
     int done;             // focos concluídos neste ciclo (0..4; ao 4.º vem a pausa longa)
     int today;            // focos concluídos hoje
     const char *clock;    // "12:34" ou NULL
+    bool close;           // aberto pela box: ✕ no canto de cima à esquerda em vez do tomate
 } pomo_t;
 void anim_pomo_draw(uint32_t *buf, int w, int h, int stride, float t, const pomo_t *p);
 int anim_pomo_zone(int x, int y);

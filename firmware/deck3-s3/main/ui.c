@@ -1401,31 +1401,62 @@ static void build_list(const cJSON *scr)
     cJSON_ArrayForEach(it, items) list_card(s_body, it);
 }
 
-// um cartão da lista (label, sub, right, color, bg, id, confirm); também por baixo de um plot ("items")
+// um cartão da lista (label, sub, right, color, bg, id, confirm); também por baixo de um plot ("items").
+// Opcionais: border (cor do contorno), rcolor (cor do texto da direita), tag + tagc (etiqueta no canto de cima, à
+// direita; o texto da direita desce para o fundo), bar (0..100) + barc (barra de progresso no fundo do cartão).
 static void list_card(lv_obj_t *parent, const cJSON *it)
 {
-    {
-        lv_obj_t *c = box(parent, color_of(jstr(it, "bg"), C_CARD), 18);
-        lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_hor(c, 18, 0);
-        lv_obj_set_style_pad_ver(c, 12, 0);
-        lv_obj_set_style_min_height(c, 64, 0);
-        if (jstr(it, "id")) make_clickable(c, 'i', jstr(it, "id"), jstr(it, "confirm"));
-        const char *right = jstr(it, "right");
-        lv_obj_t *l = label(c, jstr(it, "label"), &deck_font_20, color_of(jstr(it, "color"), C_TEXT));
-        lv_obj_set_width(l, right ? 300 : 400);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        const char *sub = jstr(it, "sub");
-        if (sub) {
-            lv_obj_t *s = label(c, sub, &deck_font_16, C_SUB);
-            lv_obj_set_width(s, right ? 300 : 400);
-            lv_label_set_long_mode(s, LV_LABEL_LONG_WRAP);
-            lv_obj_align(s, LV_ALIGN_TOP_LEFT, 0, 28);
+    lv_obj_t *c = box(parent, color_of(jstr(it, "bg"), C_CARD), 18);
+    lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(c, 18, 0);
+    lv_obj_set_style_pad_ver(c, 12, 0);
+    lv_obj_set_style_min_height(c, 64, 0);
+    if (jstr(it, "border")) {
+        lv_obj_set_style_border_width(c, 2, 0);
+        lv_obj_set_style_border_color(c, lv_color_hex(color_of(jstr(it, "border"), C_LINE)), 0);
+    }
+    if (jstr(it, "id")) make_clickable(c, 'i', jstr(it, "id"), jstr(it, "confirm"));
+    const char *right = jstr(it, "right"), *tag = jstr(it, "tag");
+    int tw = right || tag ? 300 : 400;
+    lv_obj_t *l = label(c, jstr(it, "label"), &deck_font_20, color_of(jstr(it, "color"), C_TEXT));
+    lv_obj_set_width(l, tw);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    const char *sub = jstr(it, "sub");
+    if (sub) {
+        lv_obj_t *s = label(c, sub, &deck_font_16, C_SUB);
+        lv_obj_set_width(s, tw);
+        lv_label_set_long_mode(s, LV_LABEL_LONG_WRAP);
+        lv_obj_align(s, LV_ALIGN_TOP_LEFT, 0, 28);
+    }
+    const cJSON *bar = cJSON_GetObjectItem(it, "bar");
+    if (cJSON_IsNumber(bar)) {   // barra fina por baixo do texto (fluxo: fica depois do sub)
+        lv_obj_set_style_pad_bottom(c, 18, 0);
+        lv_obj_t *t = box(c, 0x2A323C, 3);
+        lv_obj_set_size(t, lv_pct(100), 6);
+        lv_obj_align(t, LV_ALIGN_BOTTOM_LEFT, 0, 10);
+        lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(t, LV_OBJ_FLAG_FLOATING);   // fora do tamanho do cartão: fica no padding de baixo
+        int v = bar->valueint < 0 ? 0 : bar->valueint > 100 ? 100 : bar->valueint;
+        if (v > 0) {
+            lv_obj_t *f = box(t, color_of(jstr(it, "barc"), C_OK), 3);
+            lv_obj_set_size(f, lv_pct(v), 6);
+            lv_obj_remove_flag(f, LV_OBJ_FLAG_CLICKABLE);
         }
-        if (right) {
-            lv_obj_t *r = label(c, right, &deck_font_20, C_SUB);
-            lv_obj_align(r, LV_ALIGN_RIGHT_MID, 0, 0);
-        }
+    }
+    uint32_t rc = color_of(jstr(it, "rcolor"), C_SUB);
+    if (tag) {
+        uint32_t tc = color_of(jstr(it, "tagc"), C_OK);
+        lv_obj_t *p = box(c, tc, 10);
+        lv_obj_set_size(p, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_hor(p, 8, 0);
+        lv_obj_set_style_pad_ver(p, 2, 0);
+        lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(p, LV_ALIGN_TOP_RIGHT, 0, 0);
+        label(p, tag, &deck_font_16, 0x0D1117);
+    }
+    if (right) {
+        lv_obj_t *r = label(c, right, &deck_font_20, rc);
+        lv_obj_align(r, tag ? LV_ALIGN_BOTTOM_RIGHT : LV_ALIGN_RIGHT_MID, 0, 0);
     }
 }
 
@@ -2613,6 +2644,8 @@ static void clock_apply(const cJSON *scr)
 
 // ------------------------------------------------------------------------------------- Pomodoro
 // O cubo em pé na mesa e girado 90° para a direita (imu.c) abre o Pomodoro; de volta ao normal, fecha.
+// Também abre pela box Pomodoro da tela inicial ({"t":"pomo","show":true,"box":true}): aí fica direito, sem rodar,
+// com ✕ no canto de cima à esquerda (e o BOOT curto) para fechar.
 // 25 min de foco, 5 de pausa e, a cada 4 focos, 15 de pausa longa. A contagem continua com o ecrã
 // fechado (pomo_check no tick_1s); no fim de cada fase o cubo toca e, se o ecrã estiver fechado, avisa.
 // O ecrã é desenhado direito para quem olha (anim_pomo_draw) e rodado 90° para o painel.
@@ -2626,6 +2659,8 @@ static lv_obj_t *s_pomo_cv;
 static uint16_t *s_pomo_buf, *s_pomo_up;
 static lv_timer_t *s_pomo_tm;
 static int64_t s_pomo_t0;
+static bool s_pomo_box;          // aberto pela box: desenhado direito, sem rodar
+enum { POMO_X_SZ = 72 };         // zona do ✕ (canto de cima à esquerda) no modo box
 
 static int pomo_left(void)
 {
@@ -2676,10 +2711,16 @@ static void pomo_draw(void)
     snprintf(hm, sizeof(hm), "%02d:%02d", tm.tm_hour, tm.tm_min);
     if (tm.tm_year > 120 && tm.tm_yday != s_po.yday && s_po.yday >= 0) s_po.today = 0;   // outro dia
     pomo_t p = {.phase = s_po.phase, .total = POMO_LEN[s_po.phase], .left = pomo_left(), .run = s_po.run,
-                .done = s_po.done, .today = s_po.today, .clock = tm.tm_year > 120 ? hm : NULL};
+                .done = s_po.done, .today = s_po.today, .clock = tm.tm_year > 120 ? hm : NULL,
+                .close = s_pomo_box};
     ANIM(anim_pomo_draw((uint32_t *)s_pomo_up, W, H, W, (esp_timer_get_time() - s_pomo_t0) / 1e6f, &p));
-    // rodar 90°: o topo de quem olha é o lado esquerdo do painel (cubo girado para a direita)
     int st = canvas_stride(s_pomo_cv);
+    if (s_pomo_box) {   // direito: cópia linha a linha
+        for (int y = 0; y < H; y++) memcpy(&s_pomo_buf[y * st], &s_pomo_up[y * W], W * 2);
+        lv_obj_invalidate(s_pomo_cv);
+        return;
+    }
+    // rodar 90°: o topo de quem olha é o lado esquerdo do painel (cubo girado para a direita)
     for (int y = 0; y < H; y++) {
         uint16_t *row = &s_pomo_buf[y * st];
         const uint16_t *col = &s_pomo_up[W - 1 - y];
@@ -2723,10 +2764,19 @@ static void pomo_zone(int z)
     pomo_draw();
 }
 
+static void pomo_hide(void);
 static void pomo_ev(lv_event_t *e)
 {
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
+    if (s_pomo_box) {
+        if (pt.x < POMO_X_SZ && pt.y < POMO_X_SZ) {   // ✕: fecha (a contagem continua)
+            pomo_hide();
+            return;
+        }
+        pomo_zone(anim_pomo_zone(pt.x, pt.y));
+        return;
+    }
     pomo_zone(anim_pomo_zone(W - 1 - pt.y, pt.x));   // ponto do painel -> coordenadas de quem olha
 }
 
@@ -2736,6 +2786,7 @@ static void pomo_hide(void)
     s_pomo_tm = NULL;
     if (s_pomo) lv_obj_delete(s_pomo);
     s_pomo = s_pomo_cv = NULL;
+    s_pomo_box = false;
     ANIM(anim_out16(s_pomo_up, false));
     heap_caps_free(s_pomo_buf);
     heap_caps_free(s_pomo_up);
@@ -2743,9 +2794,10 @@ static void pomo_hide(void)
     screen_cover();
 }
 
-static void pomo_show(void)
+static void pomo_show(bool upright)
 {
-    if (s_pomo) return;
+    if (s_pomo && s_pomo_box == upright) return;
+    if (s_pomo) pomo_hide();   // muda de modo (aberto pela box e depois girado, ou ao contrário)
     s_pomo_buf = heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM);
     s_pomo_up = heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM);
     if (!s_pomo_buf || !s_pomo_up) {
@@ -2760,6 +2812,7 @@ static void pomo_show(void)
     s_pomo_cv = lv_canvas_create(s_pomo);
     lv_canvas_set_buffer(s_pomo_cv, s_pomo_buf, W, H, LV_COLOR_FORMAT_RGB565);
     lv_obj_remove_flag(s_pomo_cv, LV_OBJ_FLAG_CLICKABLE);
+    s_pomo_box = upright;
     screen_cover();
     s_pomo_t0 = esp_timer_get_time();
     s_pomo_tm = lv_timer_create(pomo_tick, 200, NULL);
@@ -2785,7 +2838,7 @@ static void pomo_check(void)
     cJSON_AddStringToObject(m, "from", was_focus ? "POMODORO" : "AO TRABALHO");
     cJSON_AddStringToObject(m, "title", was_focus ? "Pomodoro concluído" : "Fim da pausa");
     cJSON_AddStringToObject(m, "text", was_focus ? (s_po.phase == POMO_LONG ? "Pausa longa de 15 min" : "Pausa de 5 min")
-                                                 : "Gire o cubo para a direita para começar o foco");
+                                                 : "Abra o Pomodoro (box ou cubo girado) para o foco");
     cJSON_AddBoolToObject(m, "sound", false);
     cJSON_AddBoolToObject(m, "local", true);
     notify_show(m);
@@ -3781,8 +3834,8 @@ void ui_orient(int ori)
     if (s_game_obj) return;   // a jogar o cubo inclina-se e roda: não abre o Pomodoro
     if (!bsp_display_lock(500)) return;
     s_rot_test = false;
-    if (ori == 1) pomo_show();   // girado à direita: Pomodoro; à esquerda já não abre a varanda (é uma box)
-    else pomo_hide();
+    if (ori == 1) pomo_show(false);   // girado à direita: Pomodoro; à esquerda já não abre a varanda (é uma box)
+    else if (!s_pomo_box) pomo_hide();   // aberto pela box: o regresso a em pé não o fecha
     wake_nolock();
     bsp_display_unlock();
 }
@@ -3791,7 +3844,10 @@ bool ui_pomo_key(int key, int ev)
 {
     bool used = false;
     if (bsp_display_lock(500)) {
-        if (s_pomo && key == 0 && ev == 0) {   // BOOT curto: iniciar / pausar
+        if (s_pomo && s_pomo_box && key == 0) {   // aberto pela box: o BOOT fecha (curto: só isso; longo: e vai ao início)
+            pomo_hide();
+            used = ev == 0;
+        } else if (s_pomo && key == 0 && ev == 0) {   // BOOT curto: iniciar / pausar
             pomo_zone(PZ_GO);
             used = true;
         }
@@ -4571,9 +4627,9 @@ static void ui_handle_msg(const cJSON *msg, link_via_t via)
         store_set("clkface", s_clk_face);
         if (s_clk) clock_face_name();
     }
-    else if (!strcmp(t, "pomo")) {   // {"t":"pomo","show":true|false,"z":PZ_*,"left":s}: testes sem girar o cubo
+    else if (!strcmp(t, "pomo")) {   // {"t":"pomo","show":true|false,"box":true,"z":PZ_*,"left":s}: box Pomodoro (box) e testes
         const cJSON *sh = cJSON_GetObjectItem(msg, "show");
-        if (cJSON_IsTrue(sh)) { s_rot_test = true; pomo_show(); }
+        if (cJSON_IsTrue(sh)) { s_rot_test = true; pomo_show(cJSON_IsTrue(cJSON_GetObjectItem(msg, "box"))); }
         if (cJSON_IsFalse(sh)) pomo_hide();
         int z = jint(msg, "z", PZ_NONE);
         if (z > PZ_NONE && z <= PZ_SKIP) pomo_zone(z);

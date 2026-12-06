@@ -37,7 +37,7 @@ funcionou → gateway da rede na porta 8765 (o uConsole em modo hotspot).
 | `jpg` | `id` (tela), `off`, `d` (base64); no 1.º pedaço `size` (até 64 KB), no último `last` | Quadro da câmara (box Câmara: visor e galeria) desenhado no canvas do `plot` com `live`, centrado (maior que o canvas fica cortado). O dashd só envia o seguinte depois do `jpgack` |
 | `clkface` | `v` | Muda a face do relógio (testes e capturas; normalmente é o swipe) |
 | `bootanim` | — | Repete a sequência de arranque e volta à tela atual (testes e capturas) |
-| `pomo` | `show` (true/false), `z` (1 iniciar/pausar, 2 reiniciar, 3 pular), `left` (s) | Ecrã do Pomodoro sem girar o cubo (testes) |
+| `pomo` | `show` (true/false), `box` (true: direito, com ✕), `z` (1 iniciar/pausar, 2 reiniciar, 3 pular), `left` (s) | Ecrã do Pomodoro sem girar o cubo. A box Pomodoro (`type = "pomodoro"`) manda `show` + `box`; sem `box` fica rodado como ao girar o cubo (testes) |
 | `clkzone` | `v` (zona `CZ_*` de `anim.h`) | Simula um toque no temporizador ou no alarme do cubo (testes) |
 | `varanda` | `wx` (`rain` `storm` `snow` ou ""), `sun` ([nascer, pôr] em minutos), `planes` ([{`id`, `alt` m, `dist` km}]), `boats` ([{`name`, `dist` milhas}]), `sondes` ([{`id`, `alt` m, `dist` km}]; só voos ao vivo); as três listas vão sempre (vazias = deixou de haver), `reload` (imagens novas no cartão); testes: `show` (true/false), `mode` (`day` `dusk` `night` `storm` `auto`), `ev` (`knock` `shake` `clap` `noise` `charge` `pet`) | Varanda do Romeu: abre-se pela box da tela inicial (`type = "varanda"`; o dashd manda `show: true`). `temp`, `tmax`, `tmin`, `icon` (0 limpo, 1 nuvens, 2 chuva, 3 trovoada, 4 neve) para o tempo junto ao relógio; `rx` (`adsb` `ais` `sonde` ou "") e `rxs` (texto) realçam o receptor na barra de rodapé. O cubo pede um receptor com `{"t":"varanda","rx":"adsb"}` (botões da barra); o dashd liga-o e desliga-o quando a varanda fecha. O dashd manda os dados a cada 8 s enquanto está aberta; o cubo avisa com `{"t":"varanda","open":"1"}` (`"need":"1"` se faltarem as imagens) e `"open":"0"` ao fechar |
 | `radio` | `show` (true/false); `list` `[[décimas de MHz, nome, estilo, cor, dB]]` (dB -1 = não se ouve), `scanned`, `band` (varrimento: um byte por 100 kHz de 87,5 a 108, dB×4, base64); `state` (`conn` `play` `scan` `busy` `err`), `f` (décimas; com `set` o cubo adota-a), `snr`, `sig` (0..1), `st` (piloto estéreo), `rds`, `ps`, `rt`, `pi`, `spec` (96 bytes, ±512 kHz, base64), `cpu`, `p` (progresso do varrimento), `who` (quem tem o SDR), `msg` (erro); testes: `page`, `tap` (`drag:<décimas>`) | Box Rádio (`type = "radio"`; o dashd manda `show: true`). O áudio vem nos frames binários `A` |
@@ -90,7 +90,7 @@ Resposta: `{"t":"cfg","ok":true,"nets":[...],"state":"...","ssid","ip","host","t
 | `tpl` | Dados |
 |---|---|
 | `menu` | `items`: `id`, `label`, `sub`, `color` (da placa de reserva), `img` (ícone do cartão: `icons/<id>.bin`, imagem do LVGL ARGB8888 84×84 que o dashd envia uma vez com `file` e o aparelho guarda na PSRAM; ou um PNG/JPG posto à mão; se o ficheiro não existir, usa o modelo), `icon` (nome do DashDeck: o dashd troca-o por um emoji ou, no `mail`, por um envelope de 8 bits na cor da box, `pix:mail:<cor>`), `color` (tinge a cor 1 do modelo), `badge` (selo vermelho no canto, texto ou número: ex. mensagens não lidas), `value`, `value_color`, `sub_color`, `dot`, `mark` (`up`/`down`: seta no canto superior esquerdo, cor `mark_color`), `bg`, `confirm`. Na tela, `icon_size` (24 a 84) encolhe os ícones (ex.: logotipos das Stocks). Boxes 140×164 em 3 colunas |
-| `list` | `items`: `id`, `label`, `sub`, `right`, `color`, `bg`, `confirm`; `empty` |
+| `list` | `items`: `id`, `label`, `sub`, `right`, `color`, `bg`, `confirm`; opcionais `border` (contorno de 2 px), `rcolor` (cor do texto da direita), `tag` + `tagc` (etiqueta no canto de cima à direita; o texto da direita desce), `bar` 0..100 + `barc` (barra de progresso no fundo); `empty` |
 | `kv` | `rows`: `[chave, valor, cor?]` (cor `#rrggbb`, `ok`, `warn`, `err`, `sub`, `accent`) |
 | `text` | `text` |
 | `input` | `to`, `to_sub` (card do destino; toque: `tap` com `item:"dest"`), `placeholder`, `max` (caracteres), `text`, `password` (texto escondido, numa linha). Caixa de texto e teclado PT (minúsculas/maiúsculas, números e símbolos, acentos). ✓ envia `input`. O texto escrito fica num rascunho da tela (sobrevive a um `update`, ao seletor do destino e ao voltar) |
@@ -106,7 +106,7 @@ Ordem no ecrã: sliders → gráficos → corpo do template → botões.
 
 `plot` com `items` (lista de cartões, como no `list`): no cubo, os cartões ficam por baixo do canvas e dos botões, e vêem-se rolando para cima (Tracker: as frequências do satélite na página Espectro).
 
-`plot` com `sky: true` (céu do GPS e do Tracker): `sats` `[[az, el, snr, rótulo, usado, cor?], ...]`; o cubo desenha o disco, os pontos cardeais, os satélites pela cor do sinal ou pela `cor` dada (cheios = em uso; os rótulos evitam-se) e a legenda (`noleg: true` tira-a); `paths` `[[cor, [[az, el], ...]], ...]` são trajetos secundários (finos, sem pontas, por baixo); `path` `[[az, el], ...]` com `pathcol` é o trajeto de uma passagem (aro onde aparece, ponto cheio onde se põe, setas do sentido a 1/4, 1/2 e 3/4); `texts` como no plot normal; `msg` vai num rótulo pequeno. Num canvas mais alto do que largo (GPS no cubo), o disco fica em cima e `info` `[[chave, valor, cor?], ...]` (até 3) vai num cartão por baixo dele; com o `plot` ao lado de `rows`, `legend` `[{"t": título, "row": bool, "items": [[cor, texto, cheio]]}]` põe cartões de legenda na coluna da direita, por baixo dos dados.
+`plot` com `sky: true` (céu do GPS e do Tracker): `sats` `[[az, el, snr, rótulo, usado, cor?], ...]`; o cubo desenha o disco, os pontos cardeais, os satélites pela cor do sinal ou pela `cor` dada (cheios = em uso; os rótulos evitam-se) e a legenda (`noleg: true` tira-a); `paths` `[[cor, [[az, el], ...]], ...]` são trajetos secundários (finos, sem pontas, com setas do sentido a 1/3 e 2/3, por baixo); `path` `[[az, el], ...]` com `pathcol` é o trajeto de uma passagem (aro onde aparece, ponto cheio onde se põe, setas do sentido a 1/4, 1/2 e 3/4); `texts` como no plot normal; `msg` vai num rótulo pequeno. Num canvas mais alto do que largo (GPS no cubo), o disco fica em cima e `info` `[[chave, valor, cor?], ...]` (até 3) vai num cartão por baixo dele; com o `plot` ao lado de `rows`, `legend` `[{"t": título, "row": bool, "items": [[cor, texto, cheio]]}]` põe cartões de legenda na coluna da direita, por baixo dos dados.
 
 `plot` com `live: true` (câmara): os `update` da mesma tela não apagam a imagem; um `screen` (outra tela ou página) começa limpo.
 
@@ -180,3 +180,20 @@ item enquanto espera é ignorado.
 a palavra-passe dele; as outras abrem o teclado (`input` com `password`) e o dashd envia `{"t":"wifi","ssid","pass",
 "now":true}`: o cubo guarda e liga já a essa rede (se falhar, volta a uma das guardadas). Sem ligação nenhuma, o
 ecrã "Redes Wi-Fi" do próprio cubo (toque no ecrã sem ligação).
+
+## Página web (`/web/ws`)
+
+A página web ([../web.md](../web.md)) usa este mesmo protocolo num WebSocket em `/web/ws` (porta do deckd,
+cookie `dashdeck_web` em vez do token na ligação). Diferenças:
+
+- No `hello`, `w` e `h` são o tamanho da janela (280 a 4000); a página envia `{"t":"size","w","h"}` quando a
+  janela muda e o dashd volta a desenhar a tela nesse tamanho.
+- `{"t":"home"}` volta à tela inicial (não há botões físicos).
+- Nos itens de menu, `img` é um caminho (`icon/<id>.png`) e não há `iconack`; não há `time`, `dock` nem `header`.
+- Uma ligação nova fecha a anterior, que recebe `{"t":"taken"}`.
+- O texto não passa pelo filtro do LCD (`lcd_safe`): acentos e emoji chegam como estão.
+- Som: os mesmos quadros binários `A` e a mensagem `stream`; `tones` toca no Web Audio.
+- Box Rádio: o dashd manda `{"t":"radio","show":true}` e a página responde com `radio` `open`/`tune`/`free`,
+  como o cubo. O Rádio fica com o último ecrã que o abriu: o outro recebe `{"t":"radio","show":false}` e um
+  `toast`, e as mensagens dele que chegarem depois são ignoradas.
+- Box Pomodoro: `{"t":"pomo","show":true}` abre o Pomodoro do navegador (o estado não vai ao dashd).

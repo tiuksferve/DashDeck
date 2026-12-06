@@ -262,6 +262,20 @@ class DeckMixin:
         sess.dev = Dev(self, sess)
         self.sessions.append(sess)
         self.deck_session = sess
+        # DashDeck Web (web.py): o mesmo menu do cubo, sem o que só existe nele; uma sessão partilhada
+        import web
+        self.web_cfg = web.web_cfg(cfg)
+        self.web_session: Session | None = None
+        if self.web_cfg["enabled"]:
+            ws_ = Session(kind="web", emojis=False, layout="grid", dock_screens=set(), screen_off=0,
+                          refresh=self.web_cfg["refresh"], backlight=100, rotation=0)
+            ws_.root = {"id": "home", "type": "submenu", "label": d.get("title", "DashDeck³"),
+                        "items": web.filter_items(items, self.web_cfg["exclude"])}
+            ws_.stack = [ws_.root]
+            ws_.link = WsLink(SessionEvents(self.events, ws_))   # sem filtro de texto: o navegador tem as fontes todas
+            ws_.esp_w, ws_.esp_h = 480, 480
+            self.sessions.append(ws_)
+            self.web_session = ws_
         self.cfg_deck = d
         self.tz = posix_tz()
         self.keys = {"boot_short": "back", "boot_long": "home", "user_short": "open:config", "pwr_short": "bl",
@@ -298,6 +312,12 @@ class DeckMixin:
 
     # --- varanda do Romeu (box da tela inicial)
     def activate(self, child: dict) -> None:
+        if self.is_web() and child.get("type") in ("radio", "pomodoro"):   # desenhados no navegador (WebAssembly)
+            self.link.send({"t": child["type"] if child["type"] == "radio" else "pomo", "show": True}, raw=True)
+            return
+        if self.is_web() and child.get("type") in ("varanda", "snn", "game"):
+            self.toast(f"{child.get('label', '')}: só no DashDeck³", "warn")
+            return
         if self.is_deck() and child.get("type") == "varanda":   # abre no cubo; a tela do dashd não muda
             self.link.send({"t": "varanda", "show": True})
             return
@@ -306,6 +326,9 @@ class DeckMixin:
             return
         if self.is_deck() and child.get("type") == "radio":     # FM pelo SDR, ouvido na coluna do cubo
             self.link.send({"t": "radio", "show": True})
+            return
+        if self.is_deck() and child.get("type") == "pomodoro":  # Pomodoro do cubo, direito (sem girar o cubo)
+            self.link.send({"t": "pomo", "show": True, "box": True})
             return
         if self.is_deck() and child.get("type") == "game":      # Jogos: correm todos no cubo
             self.link.send({"t": "game", "show": child.get("game", child.get("id"))})
@@ -374,6 +397,16 @@ class DeckMixin:
 
     def is_deck(self) -> bool:
         return self.session.kind == "deck3"
+
+    def is_web(self) -> bool:
+        return self.session.kind == "web"
+
+    def visible(self, it: dict) -> bool:
+        """Na web: o que o cubo vê (os itens com devices = ["deck3"] também)."""
+        if self.is_web():
+            devs = it.get("devices")
+            return not devs or "deck3" in devs or "web" in devs
+        return super().visible(it)
 
     def start_deck(self) -> None:
         """Servidor WebSocket (thread do asyncio) e o pedido da bateria a cada minuto."""
@@ -444,33 +477,43 @@ class DeckMixin:
     def canvas_area(self) -> tuple[int, int]:
         """No DashDeck³: corpo da tela (480x480, cabeçalho de 56 px, margens), para os plots e mapas; deixa lugar
         para uma fila de botões por baixo (Ligar readsb, Centrar...) sem ter de rolar."""
+        if self.is_web():   # o corpo da página no navegador (menos a fila de botões por baixo)
+            w, h = self.esp_w, self.esp_h
+            return min(w - 24, 1400), max(220, min(h - 110, 1000))
         return (444, 320) if self.is_deck() else super().canvas_area()
 
     def map_area(self) -> tuple[int, int]:
         """No DashDeck³ o mapa desce até perto dos pontos das páginas (os avisos aparecem por cima dele)."""
+        if self.is_web():
+            w, h = self.esp_w, self.esp_h
+            return min(w - 24, 1400), max(240, min(h - 40, 1000))
         return (444, 384) if self.is_deck() else super().map_area()
 
     def send_time(self) -> None:
+        if self.is_web():   # o navegador tem o relógio do sistema
+            self.last_time = time.monotonic()
+            return
         if not self.is_deck():
             return super().send_time()
         self.link.send({"t": "time", "epoch": int(time.time()), "tz": self.tz})
         self.last_time = time.monotonic()
 
     def item_view(self, it: dict) -> dict:
-        if self.is_deck() and it.get("summary_of"):   # boxes uConsole e Satélites: o resumo do Sistema / do GPS
+        if (self.is_deck() or self.is_web()) and it.get("summary_of"):   # boxes uConsole e Satélites: o resumo do Sistema / do GPS
             v = super().item_view(it)
             try:
                 v["sub"] = self.provider(it["summary_of"]).summary() or v.get("sub", "")
             except Exception as e:
                 log.debug("summary %s: %s", it["id"], e)
             return v
-        if self.is_deck() and it.get("type") == "radio":   # box Rádio: a última estação
+        if (self.is_deck() or self.is_web()) and it.get("type") == "radio":   # box Rádio: a última estação
             import radio
             v = super().item_view(it)
             r = getattr(self, "radio", None)
             v["sub"] = radio.summary(bool(r and r.open_ and r.proc))
             return v
-        if self.is_deck() and not it.get("img") and it.get("type") != "launch" and it.get("icon") in DECK_ICON:
+        if (self.is_deck() or self.is_web()) and not it.get("img") and it.get("type") != "launch" \
+                and it.get("icon") in DECK_ICON:
             img = DECK_ICON[it["icon"]]
             if img.startswith("pix:"):   # pixel art na cor da box, como o símbolo do DashDeck
                 img += ":" + str(it.get("color") or "#67EA94")
@@ -479,6 +522,14 @@ class DeckMixin:
 
     # --- ícones das boxes: imagens do LVGL no cartão do cubo, enviadas uma vez (em segundo plano)
     def send_icons(self, scr: dict) -> None:
+        if self.is_web():   # o navegador pede o PNG pelo HTTP (/web/icon/<id>.png)
+            for it in scr.get("items", []):
+                iid = it.get("img")
+                if iid and iid in self._icon_src:
+                    it["img"] = f"icon/{iid}.png"
+                else:
+                    it.pop("img", None)
+            return
         if not self.is_deck():
             return super().send_icons(scr)
         dev = self.session.dev
@@ -588,11 +639,11 @@ class DeckMixin:
     # o que o firmware do DashDeck³ ainda não tem (dock, cabeçalho)
 
     def send_dock(self) -> None:
-        if not self.is_deck():
+        if not self.is_deck() and not self.is_web():
             super().send_dock()
 
     def send_header(self) -> None:
-        if not self.is_deck():
+        if not self.is_deck() and not self.is_web():
             super().send_header()
 
     # --- botões físicos
@@ -630,6 +681,8 @@ class DeckMixin:
 
     # --- mensagens do aparelho
     def handle(self, kind: str, data) -> None:
+        if self.is_web():
+            return self.handle_web(kind, data)
         if not self.is_deck():
             return super().handle(kind, data)
         import deckproviders
@@ -674,21 +727,7 @@ class DeckMixin:
         if t == "game":   # Jogos: abrir/fechar (fica em dev.last; nada a fazer)
             return
         if t == "radio":   # box Rádio: abrir/fechar, sintonizar, libertar o SDR
-            import radio
-            if not getattr(self, "radio", None):
-                self.radio = radio.Radio(self)
-            r = self.radio
-            if str(data.get("open")) == "1":
-                r.open(self.session)
-            elif str(data.get("open")) == "0":
-                self.run_bg(r.close)
-            if data.get("tune") is not None:
-                try:
-                    r.tune(int(data["tune"]))
-                except (TypeError, ValueError):
-                    pass
-            if str(data.get("free")) == "1":
-                r.free()
+            self.radio_msg(data)
             return
         if t == "varanda" and data.get("rx"):   # botão da barra: ligar esse receptor
             self._varanda_rx(self.session, str(data["rx"]))
@@ -747,6 +786,75 @@ class DeckMixin:
                 prov.on_event(data)
         if t != "pong":
             self.show(full=False)
+
+    def radio_msg(self, data: dict) -> None:
+        """Box Rádio do cubo ou da web. O SDR é um só: o Rádio fica com o último ecrã que o abriu; o outro fecha-o."""
+        import radio
+        if not getattr(self, "radio", None):
+            self.radio = radio.Radio(self)
+        r = self.radio
+        mine = r.sess is self.session
+        if str(data.get("open")) == "1":
+            old = r.sess
+            if r.open_ and old is not None and old is not self.session and old.link:
+                old.link.send({"t": "radio", "show": False}, raw=True)
+                old.link.send({"t": "toast", "text": "Rádio aberto noutro ecrã", "level": "info"})
+            r.open(self.session)
+            return
+        if not mine:   # mensagens atrasadas do ecrã que perdeu o Rádio (ex.: o "open 0" ao fechá-lo)
+            return
+        if str(data.get("open")) == "0":
+            self.run_bg(r.close)
+        if data.get("tune") is not None:
+            try:
+                r.tune(int(data["tune"]))
+            except (TypeError, ValueError):
+                pass
+        if str(data.get("free")) == "1":
+            r.free()
+
+    def handle_web(self, kind: str, data) -> None:
+        """Mensagens do navegador: as do motor (hello, tap, btn, back, swipe) e as da web (size, input, slider)."""
+        import web
+        if kind == "disconnected":   # o separador fechou: larga as telas (os receptores que segurava podem parar)
+            r = getattr(self, "radio", None)
+            if r and r.open_ and r.sess is self.session:
+                self.run_bg(r.close)
+            super().handle(kind, data)
+            self.stack = [self.root]
+            self._check_left()
+            return
+        if kind == "msg":
+            t = data.get("t")
+            if t == "hello":
+                data = {**data, "rot": self.rotation}   # a web não roda (o motor não lhe pede rotação)
+                w, h = web.hello_size(data)
+                data["w"], data["h"] = w, h
+                self.last_hello = 0.0   # cada hello do navegador (separador novo) refaz a tela
+            elif t == "size" and self.esp_ready:   # a janela mudou de tamanho: as telas refazem-se para ele
+                w, h = web.hello_size(data)
+                if (w, h) != (self.esp_w, self.esp_h):
+                    self.esp_w, self.esp_h = w, h
+                    self.bg_sent = None
+                    self.show()
+                return
+            elif t == "home" and self.esp_ready:
+                self.stack = [self.root]
+                self.show()
+                return
+            elif t in ("input", "slider") and self.esp_ready:
+                prov = self.current_provider()
+                if t == "input" and prov and hasattr(prov, "on_input"):
+                    self.handle_result(prov.on_input(str(data.get("text", ""))))
+                elif t == "slider" and prov and hasattr(prov, "on_slider"):
+                    self.handle_result(prov.on_slider(data.get("item", ""), int(data.get("v", 0))))
+                return
+            elif t == "radio" and self.esp_ready:
+                self.radio_msg(data)
+                return
+            elif t in ("pong", "jpgack", "bgack"):
+                return
+        return super().handle(kind, data)
 
     def offline_log(self, msg: dict) -> None:
         dev = self.session.dev
@@ -820,6 +928,45 @@ class Server:
         self.app = app
         self.port = port
         self.token = token
+        self.web = None
+        if getattr(app, "web_session", None):
+            import web
+            self.web = web.Web(app, web.load_token())
+
+    async def serve_web_ws(self, reader, writer, headers: dict) -> None:
+        """WebSocket do navegador (sessão web partilhada: o separador mais recente fica com ela)."""
+        writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Accept: {ws.accept_key(headers.get('sec-websocket-key', ''))}\r\n\r\n").encode())
+        await writer.drain()
+        sock = ws.WebSocket(reader, writer)
+        link = self.app.web_session.link
+        old = link.sock
+        if old:
+            try:
+                await old.send(json.dumps({"t": "taken"}))   # o separador antigo diz "aberto noutro separador"
+                await old.close()
+            except Exception:
+                pass
+        link.sock, link.dev_id = sock, "web"
+        link.local_ip = writer.get_extra_info("sockname")[0]
+        log.info("web: navegador ligado de %s", writer.get_extra_info("peername")[0])
+        link.events.put(("connected", None))
+        try:
+            while True:
+                raw = await sock.recv()
+                try:
+                    m = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(m, dict):
+                    link.route(m)
+        except (ws.Closed, asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            if link.sock is sock:
+                link.sock = None
+                link.events.put(("disconnected", None))
+            log.info("web: navegador desligado")
 
     async def serve_ws(self, reader, writer, path: str, headers: dict) -> None:
         q = parse_qs(urlsplit(path).query)
@@ -888,6 +1035,10 @@ class Server:
     async def handle_conn(self, reader, writer) -> None:
         try:
             method, path, headers = await asyncio.wait_for(ws.read_http_head(reader), 10)
+            if self.web and (path == "/web" or path.startswith("/web/") or path.startswith("/web?")):
+                await self.web.handle(reader, writer, method, path, headers, self.serve_web_ws)
+                await writer.drain()
+                return
             if path.startswith("/deck") and headers.get("upgrade", "").lower() == "websocket":
                 await self.serve_ws(reader, writer, path, headers)
                 return
@@ -906,6 +1057,9 @@ class Server:
 
     async def main(self) -> None:
         self.app.deck_session.link.loop = asyncio.get_running_loop()
+        if getattr(self.app, "web_session", None):
+            self.app.web_session.link.loop = self.app.deck_session.link.loop
+            log.info("DashDeck Web em http://%s:%d/web/ (token em ~/.config/dashd/web-token)", lan_ip(), self.port)
         server = await asyncio.start_server(self.handle_conn, host=None, port=self.port, limit=1 << 20)
         log.info("deckd a ouvir na porta %d (token em %s)", self.port, TOKEN_FILE)
         async with server:

@@ -60,6 +60,11 @@ def fmt_dur(sec: float) -> str:
     return f"{d}d {h}h{m:02d}" if d else f"{h}h{m:02d}"
 
 
+
+def cube_like(app) -> bool:
+    """A sessão atual desenha como o DashDeck³: o próprio cubo ou a web (que recebe as mesmas telas)."""
+    return getattr(getattr(app, "session", None), "kind", "") in ("deck3", "web")
+
 class Provider:
     def __init__(self, node: dict, app):
         self.node = node
@@ -621,7 +626,7 @@ class GpsProvider(Provider):
         return "#3FB950" if snr >= 30 else ("#D29922" if snr >= 20 else "#F85149")
 
     def render_sky(self) -> dict:
-        if getattr(getattr(self.app, "session", None), "kind", "") == "deck3":
+        if cube_like(self.app):
             return self._render_sky_deck()
         W, H = self.app.canvas_area()
         S = min(W, H)
@@ -660,7 +665,10 @@ class GpsProvider(Provider):
         """Céu no DashDeck³: o cubo desenha o disco ("sky") a partir de azimute, elevação e SNR; as constelações
         ficam ao lado, numa coluna estreita."""
         # 300 de largura e a altura toda: o disco em cima e a legenda em baixo, onde aparecem os avisos
-        plot = {"w": 300, "h": self.app.map_area()[1], "sky": True, "sats": [], "noleg": True,
+        W, H = self.app.map_area()
+        sw = 300 if getattr(getattr(self.app, "session", None), "kind", "") == "deck3" else \
+            max(260, min(int(W * 0.55), H - 150))   # web: o disco em cima e o cartão de dados por baixo
+        plot = {"w": sw, "h": H, "sky": True, "sats": [], "noleg": True,
                 # legendas na coluna da direita, por baixo dos contadores (o cubo desenha os cartões)
                 "legend": [{"t": "Sinal (dB)", "items": [["#3FB950", "30+", 1], ["#D29922", "20+", 1], ["#F85149", "<20", 1]]},
                            {"t": "Satélite", "row": True, "items": [["#E8F0FF", "uso", 1], ["#8A97A8", "não", 0]]}]}
@@ -706,7 +714,7 @@ class GpsProvider(Provider):
         if page == 1:
             return self.render_sky()
         out = self._render_main()
-        if getattr(getattr(self.app, "session", None), "kind", "") == "deck3":   # cubo: forçar a leitura
+        if cube_like(self.app):   # cubo: forçar a leitura
             if out.get("tpl") == "text":
                 out = {"tpl": "kv", "rows": [["GPS", out.get("text", "").split("\n")[0], "err"]]}
             out["buttons"] = [{"id": "gpsread", "label": "A ler..." if self.reading else "Ler posição",
@@ -1035,7 +1043,7 @@ class MeshtasticProvider(Provider):
 
     def _deck(self) -> bool:
         """O ecrã atual é o DashDeck³ (tem teclado); o DashDeck (C6) fica com as respostas rápidas."""
-        return getattr(getattr(self.app, "session", None), "kind", "") == "deck3"
+        return cube_like(self.app)
 
     def render_detail(self, kind: str) -> dict:
         """Telas de detalhe refeitas a cada atualização (conversa aberta; resposta, que muda com o destino)."""
@@ -3160,12 +3168,12 @@ class ClockProvider(Provider):
                 hours.append([-1 if i == 0 else int(tm[11:13]), keys.index(ik), temp, rain])
             clock["hours"], clock["hicons"] = hours, icons
         # DashDeck³: o temporizador e o alarme são do próprio cubo (guardados e tocados lá); estes são os do DashDeck
-        if getattr(getattr(self.app, "session", None), "kind", "") == "deck3":
+        if cube_like(self.app):
             clock.pop("timer", None)
             clock.pop("alarm", None)
         # DashDeck³: as faces são do cubo; só a paisagem do lago vem daqui, a 240x240 (o cubo amplia-a 2x), com a
         # sua própria cache (a do DashDeck guarda uma cena e as duas iam-se substituindo)
-        deck = getattr(getattr(self.app, "session", None), "kind", "") == "deck3"
+        deck = cube_like(self.app)
         scene = "lago" if deck else self.SCENES.get(self.face)
         if scene:
             winter = bool(self.node.get("winter_snow", True)) and now.tm_mon in (12, 1, 2)
