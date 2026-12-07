@@ -19,6 +19,8 @@ header#top { position: fixed; top: 0; left: 0; right: 0; height: var(--top); dis
 #back[hidden] { display: none; }
 #title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #thead { font-size: 26px; font-weight: 500; }
+#tlogo { height: 30px; vertical-align: -6px; margin-right: 10px; }
+#tlogo[hidden] { display: none; }
 #thead.small { font-size: 20px; }
 #tsub { font-size: 18px; color: var(--sub); margin-left: 10px; }
 #status { display: flex; align-items: center; gap: 8px; color: var(--sub); font-size: 16px; flex: none; }
@@ -158,6 +160,7 @@ nav#pager[hidden] { display: none; }
 .mbox { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 22px; width: min(92vw, 420px);
   display: flex; flex-direction: column; gap: 16px; font-size: 20px; }
 .mbox h1 { margin: 0; font-size: 26px; font-weight: 500; }
+.mbox h1 .brand { height: 32px; vertical-align: -6px; margin-right: 6px; }
 .mbox p { margin: 0; color: var(--sub); font-size: 16px; }
 .mbox input { background: #000; color: var(--text); border: 2px solid var(--line); border-radius: 12px; padding: 12px; font-size: 18px; }
 .mbtns { display: flex; gap: 12px; }

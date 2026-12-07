@@ -98,6 +98,7 @@ function setHeader(s) {
   $('thead').classList.toggle('small', head.length > 22);
   $('tsub').textContent = i >= 0 ? t.slice(i + 3) : '';
   $('back').hidden = s.back === false;
+  $('tlogo').hidden = !(s.back === false && !(s.page > 0));   // o logótipo só na tela inicial
   document.title = head ? `${head} · DashDeck` : 'DashDeck';
   const n = Math.min(s.pages || 1, 9), pg = s.page || 0, dots = $('dots');
   dots.textContent = '';

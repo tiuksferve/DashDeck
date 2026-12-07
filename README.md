@@ -1,4 +1,4 @@
-# DashDeck: tela auxiliar do uConsole
+# <img src="host/web/img/logo.svg" width="40" alt="" align="top"> DashDeck: tela auxiliar do uConsole
 
 Um só serviço no uConsole (`dashd`) serve dois ecrãs e uma página web ao mesmo tempo, com os mesmos módulos:
 

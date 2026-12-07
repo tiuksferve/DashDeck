@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="10 14 44 43" role="img" aria-label="DashDeck">
+  <!-- sem fundo: as máscaras fazem cada camada tapar as de baixo (como o fundo escuro do logo.svg) -->
+  <defs>
+    <mask id="dd-m1" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#fff"/>
+      <path d="M32 26 L52 36 L32 46 L12 36 Z" fill="#666"/>
+      <path d="M32 16 L52 26 L32 36 L12 26 Z" fill="#000"/>
+    </mask>
+    <mask id="dd-m2" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#fff"/>
+      <path d="M32 16 L52 26 L32 36 L12 26 Z" fill="#000"/>
+    </mask>
+  </defs>
+  <path d="M32 35 L52 45 L32 55 L12 45 Z" fill="none" stroke="#58a6ff" stroke-width="2.8" stroke-linejoin="round" opacity="0.3" mask="url(#dd-m1)"/>
+  <path d="M32 26 L52 36 L32 46 L12 36 Z" fill="none" stroke="#E5B93B" stroke-width="2.8" stroke-linejoin="round" opacity="0.6" mask="url(#dd-m2)"/>
+  <path d="M32 16 L52 26 L32 36 L12 26 Z" fill="none" stroke="#39d353" stroke-width="2.8" stroke-linejoin="round"/>
+  <path d="M32.00 19.20 L37.80 22.10 L32.00 25.00 L26.20 22.10 Z" fill="#39d353"/><path d="M39.80 23.10 L45.60 26.00 L39.80 28.90 L34.00 26.00 Z" fill="#58a6ff"/><path d="M24.20 23.10 L30.00 26.00 L24.20 28.90 L18.40 26.00 Z" fill="#E5B93B"/><path d="M32.00 27.00 L37.80 29.90 L32.00 32.80 L26.20 29.90 Z" fill="#39d353"/>
+</svg>

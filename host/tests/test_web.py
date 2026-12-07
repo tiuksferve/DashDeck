@@ -166,6 +166,7 @@ def test_static_no_traversal(path):
 @pytest.mark.parametrize("name,ctype", [
     ("", "text/html"), ("app.js", "text/javascript"), ("audio.js", "text/javascript"),
     ("scenes.js", "text/javascript"), ("style.css", "text/css"),
+    ("img/logo.svg", "image/svg+xml"), ("img/logo-mark.svg", "image/svg+xml"), ("img/apple-touch-icon.png", "image/png"),
 ])
 def test_static_files(name, ctype):
     _, w = run(f"/web/{name}")

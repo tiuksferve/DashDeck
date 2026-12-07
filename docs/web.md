@@ -12,6 +12,9 @@ mesmas telas no navegador.
    `~/.config/dashd/web-token` do uConsole (criado no primeiro arranque, só legível pelo utilizador).
 3. Depois de entrar, o navegador guarda um cookie durante um ano e não volta a pedir o token.
 
+No telemóvel, "Adicionar ao ecrã principal" (Android) ou "Adicionar ao ecrã de início" (iPhone) cria um atalho
+com o ícone do DashDeck.
+
 Também se pode entrar com `http://<ip>:8765/web/?token=<token>` (útil para um marcador). O token sai logo
 do endereço: a página redireciona e fica só o cookie.
 

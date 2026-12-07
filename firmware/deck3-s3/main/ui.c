@@ -70,6 +70,12 @@ static char s_id[48];             // id da tela do host aberta ("" = arranque/of
 static cJSON *s_screen;           // cópia da última "screen" (as "update" juntam-se a ela)
 EXT_RAM_BSS_ATTR static char *s_refs[MAX_REFS];    // ids dos itens/botões (user_data dos eventos)
 static int s_nrefs;
+// Cartões da tela "list": os objetos que mudam (texto, sub, direita, barra) para os "update" mexerem só neles. Com
+// todos os satélites no Tracker são ~90 cartões e ~500 objetos: refazer tudo a cada 2 s prendia o ESP e apagava o
+// cartão debaixo do dedo (a lista não rolava nem aceitava toques).
+typedef struct { lv_obj_t *label, *sub, *fill, *right; } lcard_t;
+static lcard_t *s_lc;
+static int s_lc_n, s_lc_cap;
 static void *s_bufs[MAX_BUFS];    // buffers dos canvas do corpo
 static int s_nbufs;
 static char s_status[64];         // texto do host para o cabeçalho (ex.: bateria do uConsole)
@@ -275,6 +281,7 @@ static void body_free(void)
 {
     for (int i = 0; i < s_nrefs; i++) free(s_refs[i]);
     s_nrefs = 0;
+    s_lc_n = 0;
     plot_detach();
     lv_obj_clean(s_body);   // os canvas saem antes dos buffers
     for (int i = 0; i < s_nbufs; i++) heap_caps_free(s_bufs[i]);
@@ -1383,7 +1390,8 @@ static void build_menu(const cJSON *scr)
     }
 }
 
-static void list_card(lv_obj_t *parent, const cJSON *it);
+
+static void list_card(lv_obj_t *parent, const cJSON *it, lcard_t *out);
 
 static void build_list(const cJSON *scr)
 {
@@ -1397,15 +1405,26 @@ static void build_list(const cJSON *scr)
         lv_obj_set_style_pad_top(l, 60, 0);
         return;
     }
+    int n = cJSON_GetArraySize(items);
+    if (n > s_lc_cap) {
+        lcard_t *nl = heap_caps_realloc(s_lc, n * sizeof(lcard_t), MALLOC_CAP_SPIRAM);
+        if (nl) { s_lc = nl; s_lc_cap = n; }
+    }
     const cJSON *it;
-    cJSON_ArrayForEach(it, items) list_card(s_body, it);
+    int i = 0;
+    cJSON_ArrayForEach(it, items) {
+        list_card(s_body, it, i < s_lc_cap ? &s_lc[i] : NULL);
+        i++;
+    }
+    s_lc_n = n <= s_lc_cap ? n : 0;   // sem memória para as referências: os "update" refazem tudo
 }
 
 // um cartão da lista (label, sub, right, color, bg, id, confirm); também por baixo de um plot ("items").
 // Opcionais: border (cor do contorno), rcolor (cor do texto da direita), tag + tagc (etiqueta no canto de cima, à
 // direita; o texto da direita desce para o fundo), bar (0..100) + barc (barra de progresso no fundo do cartão).
-static void list_card(lv_obj_t *parent, const cJSON *it)
+static void list_card(lv_obj_t *parent, const cJSON *it, lcard_t *out)
 {
+    if (out) memset(out, 0, sizeof(*out));
     lv_obj_t *c = box(parent, color_of(jstr(it, "bg"), C_CARD), 18);
     lv_obj_set_size(c, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(c, 18, 0);
@@ -1421,12 +1440,14 @@ static void list_card(lv_obj_t *parent, const cJSON *it)
     lv_obj_t *l = label(c, jstr(it, "label"), &deck_font_20, color_of(jstr(it, "color"), C_TEXT));
     lv_obj_set_width(l, tw);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    if (out) out->label = l;
     const char *sub = jstr(it, "sub");
     if (sub) {
         lv_obj_t *s = label(c, sub, &deck_font_16, C_SUB);
         lv_obj_set_width(s, tw);
         lv_label_set_long_mode(s, LV_LABEL_LONG_WRAP);
         lv_obj_align(s, LV_ALIGN_TOP_LEFT, 0, 28);
+        if (out) out->sub = s;
     }
     const cJSON *bar = cJSON_GetObjectItem(it, "bar");
     if (cJSON_IsNumber(bar)) {   // barra fina por baixo do texto (fluxo: fica depois do sub)
@@ -1441,6 +1462,7 @@ static void list_card(lv_obj_t *parent, const cJSON *it)
             lv_obj_t *f = box(t, color_of(jstr(it, "barc"), C_OK), 3);
             lv_obj_set_size(f, lv_pct(v), 6);
             lv_obj_remove_flag(f, LV_OBJ_FLAG_CLICKABLE);
+            if (out) out->fill = f;
         }
     }
     uint32_t rc = color_of(jstr(it, "rcolor"), C_SUB);
@@ -1457,7 +1479,70 @@ static void list_card(lv_obj_t *parent, const cJSON *it)
     if (right) {
         lv_obj_t *r = label(c, right, &deck_font_20, rc);
         lv_obj_align(r, tag ? LV_ALIGN_BOTTOM_RIGHT : LV_ALIGN_RIGHT_MID, 0, 0);
+        if (out) out->right = r;
     }
+}
+
+// Os campos que um "update" pode mudar sem refazer o cartão (a barra só enquanto continuar > 0)
+static bool lc_soft(const char *k)
+{
+    return !strcmp(k, "label") || !strcmp(k, "sub") || !strcmp(k, "right") || !strcmp(k, "bar");
+}
+
+static bool lc_same_shape(const cJSON *a, const cJSON *b)
+{
+    if (cJSON_GetArraySize(a) != cJSON_GetArraySize(b)) return false;
+    const cJSON *f;
+    cJSON_ArrayForEach(f, a) {
+        const cJSON *g = cJSON_GetObjectItem(b, f->string);
+        if (!g) return false;
+        if (!strcmp(f->string, "bar")) {
+            if (!cJSON_IsNumber(f) || !cJSON_IsNumber(g) || (f->valueint > 0) != (g->valueint > 0)) return false;
+        } else if (lc_soft(f->string)) {
+            if (!cJSON_IsString(g)) return false;
+        } else if (!cJSON_Compare(f, g, true)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void lc_text(lv_obj_t *l, const char *t)
+{
+    if (l && t && strcmp(lv_label_get_text(l), t) != 0) lv_label_set_text(l, t);
+}
+
+// "update" de uma lista com os mesmos cartões (ids, ordem, cores, etiquetas): muda só textos e barras.
+static bool list_patch(const cJSON *msg)
+{
+    const cJSON *items = cJSON_GetObjectItem(msg, "items"), *old = cJSON_GetObjectItem(s_screen, "items");
+    const char *tpl = jstr(s_screen, "tpl");
+    if (!tpl || strcmp(tpl, "list") != 0 || !cJSON_IsArray(items) || !cJSON_IsArray(old)) return false;
+    int n = cJSON_GetArraySize(items);
+    if (n == 0 || n != s_lc_n || n != cJSON_GetArraySize(old)) return false;
+    const cJSON *f;
+    cJSON_ArrayForEach(f, msg) {   // o resto da tela (botões, sliders, ...) tem de ser igual
+        const char *k = f->string;
+        if (!strcmp(k, "t") || !strcmp(k, "id") || !strcmp(k, "items") || !strcmp(k, "title")) continue;
+        const cJSON *g = cJSON_GetObjectItem(s_screen, k);
+        if (!g || !cJSON_Compare(f, g, true)) return false;
+    }
+    const cJSON *a = old->child, *b = items->child;
+    for (; a && b; a = a->next, b = b->next)
+        if (!lc_same_shape(a, b)) return false;
+    int i = 0;
+    cJSON_ArrayForEach(b, items) {
+        lcard_t *c = &s_lc[i++];
+        lc_text(c->label, jstr(b, "label"));
+        lc_text(c->sub, jstr(b, "sub"));
+        lc_text(c->right, jstr(b, "right"));
+        const cJSON *bar = cJSON_GetObjectItem(b, "bar");
+        if (c->fill && cJSON_IsNumber(bar)) {
+            int v = bar->valueint > 100 ? 100 : bar->valueint;
+            if (lv_obj_get_style_width(c->fill, 0) != lv_pct(v)) lv_obj_set_width(c->fill, lv_pct(v));
+        }
+    }
+    return true;
 }
 
 // cartão chave-valor em parent; w = largura (lv_pct(100) ou px). As colunas ajustam-se à largura.
@@ -1591,7 +1676,7 @@ static void build_plot(const cJSON *scr)
         build_buttons(scr);
         s_btns_done = true;
         const cJSON *it;
-        cJSON_ArrayForEach(it, items) list_card(s_body, it);
+        cJSON_ArrayForEach(it, items) list_card(s_body, it, NULL);
     }
 }
 
@@ -2123,6 +2208,26 @@ static void show_screen(const cJSON *msg)
     apply_screen(true);
 }
 
+// Dedo no ecrã ou o corpo ainda a deslizar (inércia depois de largar): refazer agora apagaria o cartão tocado
+static bool touch_busy(void)
+{
+    for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_type(in) != LV_INDEV_TYPE_POINTER) continue;
+        if (lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(in)) return true;
+    }
+    return false;
+}
+
+static lv_timer_t *s_busy_tm;
+
+static void busy_tm_cb(lv_timer_t *t)
+{
+    if (touch_busy()) return;
+    lv_timer_delete(t);
+    s_busy_tm = NULL;
+    if (s_rebuild_pending && !s_dragging) rebuild_async(NULL);
+}
+
 static void update_screen(const cJSON *msg)
 {
     const char *id = jstr(msg, "id");
@@ -2132,6 +2237,7 @@ static void update_screen(const cJSON *msg)
     } else if (strcmp(id, s_id) != 0) {
         return;
     }
+    bool patched = !s_boot_cv && list_patch(msg);   // antes de juntar: compara com a lista que está no ecrã
     const cJSON *app = cJSON_GetObjectItem(msg, "append");   // log: acrescenta (fica com as últimas 120)
     if (cJSON_IsArray(app)) {
         cJSON *lines = cJSON_GetObjectItem(s_screen, "lines");
@@ -2149,8 +2255,14 @@ static void update_screen(const cJSON *msg)
     }
     if (s_boot_cv) return;
     if (cJSON_GetObjectItem(msg, "title")) set_title(jstr(s_screen, "title"));
+    if (patched) return;
     if (s_dragging) {   // não destruir o slider debaixo do dedo
         s_rebuild_pending = true;
+        return;
+    }
+    if (touch_busy()) {   // dedo no ecrã ou a lista ainda a deslizar: refaz quando largar
+        s_rebuild_pending = true;
+        if (!s_busy_tm) s_busy_tm = lv_timer_create(busy_tm_cb, 150, NULL);
         return;
     }
     int32_t sy = lv_obj_get_scroll_y(s_body);
