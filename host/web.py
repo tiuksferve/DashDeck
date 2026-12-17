@@ -40,11 +40,16 @@ COOKIE = "dashdeck_web"
 DEFAULT_EXCLUDE = ["jogos", "snn", "varanda", "config"]
 
 
+MIN_TOKEN = 8   # um token escolhido à mão (no ficheiro) serve a partir de 8 caracteres; o gerado tem 32
+
+
 def load_token() -> str:
     try:
         t = TOKEN_FILE.read_text().strip()
-        if len(t) >= 16:
+        if len(t) >= MIN_TOKEN:
             return t
+        if t:
+            log.warning("token da web em %s com menos de %d caracteres: substituído", TOKEN_FILE, MIN_TOKEN)
     except OSError:
         pass
     t = secrets.token_hex(16)

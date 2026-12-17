@@ -91,6 +91,8 @@ mkdir -p ~/.config/systemd/user/dashd.service.d
 ln -sf "$ROOT/host/dashd.service" ~/.config/systemd/user/dashd.service
 # receptor das Sondas (ligado e desligado pelo dashd, não arranca no boot)
 ln -sf "$ROOT/host/dashd-sonde.service" ~/.config/systemd/user/dashd-sonde.service
+# receptor APRS por rádio (idem)
+ln -sf "$ROOT/host/dashd-aprs.service" ~/.config/systemd/user/dashd-aprs.service
 args=""
 [ -z "$DASH" ] && args="$args --no-serial"
 [ -z "$DECK" ] && args="$args --no-deck"

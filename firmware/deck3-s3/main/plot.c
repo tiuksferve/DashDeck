@@ -152,6 +152,13 @@ static const tri8_t ICON_PLANE[] = {
 };
 static const tri8_t ICON_SHIP[] = {{0, -18, -7, -6, 7, -6}, {-7, -6, 7, -6, 6, 15}, {-7, -6, 6, 15, -6, 15}};
 static const tri8_t ICON_BALLOON_NECK[] = {{-4, -12, 4, -12, 0, -6}};
+// APRS: carro visto de cima (roda com o rumo), casa, digipeater (estrela), gateway/iGate (losango), pessoa (corpo)
+static const tri8_t ICON_CAR[] = {{-4, -14, 4, -14, 7, -10}, {-4, -14, 7, -10, 7, 12}, {-4, -14, 7, 12, -7, 12},
+                                  {-4, -14, -7, 12, -7, -10}};
+static const tri8_t ICON_HOUSE[] = {{0, -15, -13, -2, 13, -2}, {-9, -2, 9, -2, 9, 12}, {-9, -2, 9, 12, -9, 12}};
+static const tri8_t ICON_STAR[] = {{0, -15, -13, 7, 13, 7}, {0, 15, -13, -7, 13, -7}};
+static const tri8_t ICON_DIAMOND[] = {{0, -14, -12, 0, 12, 0}, {-12, 0, 12, 0, 0, 14}};
+static const tri8_t ICON_PERSON[] = {{0, -4, -10, 14, 10, 14}};
 #define ICON_K 12   // escala: vértices em 1/2 px x 1,5 (1/16 px: 8 * 1,5)
 
 static void fill_tri16(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint16_t c)
@@ -215,16 +222,39 @@ static void draw_icon(const char *shape, int32_t px, int32_t py, const cJSON *jh
         }
         return;
     }
-    const tri8_t *t = !strcmp(shape, "ship") ? ICON_SHIP : ICON_PLANE;
-    int n = t == ICON_SHIP ? 3 : 5;
+    if (!strcmp(shape, "wx")) {   // nuvem: três círculos e a base
+        for (int pass = 0; pass < 2; pass++) {
+            uint16_t cc = pass ? c : dark;
+            int e = pass ? 0 : 1;
+            fill_circle(px - 5, py + 1, 4 + e, cc);
+            fill_circle(px + 1, py - 3, 6 + e, cc);
+            fill_circle(px + 6, py + 2, 4 + e, cc);
+            for (int32_t y = py + 1 - e; y <= py + 6 + e; y++)
+                for (int32_t x = px - 6 - e; x <= px + 7 + e; x++) px_put(x, y, cc);
+        }
+        return;
+    }
+    const tri8_t *t = ICON_PLANE;
+    int n = 5;
+    bool turn = true;   // os que têm frente rodam com o rumo
+    if (!strcmp(shape, "ship")) t = ICON_SHIP, n = 3;
+    else if (!strcmp(shape, "car")) t = ICON_CAR, n = 4;
+    else if (!strcmp(shape, "house")) t = ICON_HOUSE, n = 3, turn = false;
+    else if (!strcmp(shape, "digi")) t = ICON_STAR, n = 2, turn = false;
+    else if (!strcmp(shape, "gate")) t = ICON_DIAMOND, n = 2, turn = false;
+    else if (!strcmp(shape, "person")) t = ICON_PERSON, n = 1, turn = false;
     float sn = 0, cs = 1;
-    if (cJSON_IsNumber(jh)) {
+    if (turn && cJSON_IsNumber(jh)) {
         float rad = (float)jh->valuedouble * (float)M_PI / 180.0f;
         sn = sinf(rad);
         cs = cosf(rad);
     }
     for (int k = 0; k < 8; k++) draw_tris(t, n, px + OFF[k][0], py + OFF[k][1], sn, cs, dark);
     draw_tris(t, n, px, py, sn, cs, c);
+    if (t == ICON_PERSON) {   // cabeça
+        fill_circle(px, py - 8, 5, dark);
+        fill_circle(px, py - 8, 4, c);
+    }
 }
 
 static void draw_icons(const cJSON *pts)
@@ -301,6 +331,7 @@ static void draw_tag(lv_layer_t *layer, const cJSON *tag, int32_t w, int32_t h)
 // ---------------------------------------------------------------------------------------- céu do GPS
 // "sky": true + "sats": [[az, el, snr, rótulo, usado], ...]: disco do céu (horizonte, 30°, 60°), pontos cardeais
 // dentro do disco, satélites pela cor do sinal (cheios = em uso), legenda e o aviso num rótulo pequeno.
+// "dots" + "dotc": muitos pontos pequenos coloridos por baixo de tudo (box Starlink).
 static uint32_t snr_col(int snr)
 {
     return snr >= 30 ? 0x3FB950 : snr >= 20 ? 0xD29922 : 0xF85149;
@@ -371,6 +402,36 @@ static void draw_sky(const cJSON *p, int32_t w, int32_t h)
     text(&layer, "S", cx, cy + R - 13, 20, sub, LV_TEXT_ALIGN_CENTER);
     text(&layer, "E", cx + R - 13, cy, 20, sub, LV_TEXT_ALIGN_CENTER);
     text(&layer, "W", cx - R + 14, cy, 24, sub, LV_TEXT_ALIGN_CENTER);
+    // muitos pontos pequenos ("dots": [az, el, cor, az, el, cor, ...], cores em "dotc": ["#rrggbb", ...]): os
+    // Starlink acima do horizonte, pela cor do estado; por baixo dos trajetos e dos satélites com rótulo
+    {
+        const cJSON *dots = cJSON_GetObjectItemCaseSensitive(p, "dots"), *dc = cJSON_GetObjectItemCaseSensitive(p, "dotc");
+        enum { DOT_PAL = 8, DOT_MAX = 1200 };
+        lv_color_t pal[DOT_PAL];
+        int npal = 0;
+        const cJSON *c;
+        cJSON_ArrayForEach(c, dc) {
+            if (npal >= DOT_PAL) break;
+            pal[npal++] = col(cJSON_GetStringValue(c), C_TEXT);
+        }
+        int k = 0, n = 0;
+        float az = 0, el = 0;
+        const cJSON *v;
+        cJSON_ArrayForEach(v, dots) {
+            if (n >= DOT_MAX) break;
+            if (k == 0) az = (float)cJSON_GetNumberValue(v);
+            else if (k == 1) el = (float)cJSON_GetNumberValue(v);
+            else {
+                int ci = (int)cJSON_GetNumberValue(v);
+                el = el < 0 ? 0 : el > 90 ? 90 : el;
+                float rr = (90 - el) / 90 * (R - 14), a = az * (float)M_PI / 180.0f;
+                lv_color_t dcol = ci >= 0 && ci < npal ? pal[ci] : lv_color_hex(C_TEXT);
+                dot(&layer, cx + (int32_t)lroundf(rr * sinf(a)), cy - (int32_t)lroundf(rr * cosf(a)), 2, dcol, true, 0);
+                n++;
+            }
+            k = (k + 1) % 3;
+        }
+    }
     // outros trajetos ("paths": [[cor, [[az, el], ...]], ...]): finos e sem pontas, por baixo do principal (Tracker:
     // os satélites que estão no céu mas não foram escolhidos)
     {

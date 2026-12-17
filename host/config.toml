@@ -44,10 +44,10 @@ off = 300            # apaga após N s; um toque, um botão ou agitar o cubo aco
 # Box "uConsole" na tela inicial do cubo: estas boxes (do menu e do dock) passam para dentro dela, que mostra
 # o resumo do Sistema (temperatura e RAM). O DashDeck (C6) não muda.
 uconsole = ["shares", "apps", "services", "system", "sdr", "shot", "console", "lock"]
-# Box "Satélites" (ícone de satélite): o GPS (mapa do céu) e o Tracker: o mesmo para estas boxes; o resumo é o do GPS.
-satelites = ["gps", "tracker"]
+# Box "Satélites" (ícone de satélite): o GPS (mapa do céu), o Tracker e os Starlink; o resumo é o do Tracker.
+satelites = ["gps", "tracker", "starlink"]
 # Ordem das boxes na tela inicial do cubo (ids; as que faltarem ficam no fim, pela ordem do menu). O C6 não muda.
-order = ["aio", "config", "net", "uconsole", "mesh", "radio", "satelites", "adsb", "ais", "sonde", "camera", "stocks", "relogio", "pomodoro",
+order = ["aio", "config", "net", "uconsole", "mesh", "radio", "satelites", "adsb", "ais", "aprs", "sonde", "camera", "stocks", "relogio", "pomodoro",
          "varanda", "jogos", "snn", "notif"]
 
 # DashDeck Web: as telas do cubo num navegador da rede de casa, em http://<ip do uConsole>:<porta do deckd>/web/
@@ -170,6 +170,19 @@ ppm = 0             # erro do oscilador do RTL-SDR, até haver calibração (car
 # lat = 38.72      # posição fixa (sem GPS); por omissão: GPS, depois Meshtastic, depois a do Relógio
 # lon = -9.14
 
+# Starlink (só no DashDeck³ e na web, dentro da box Satélites): todos os Starlink acima do horizonte pela cor do estado
+# (em uso, a subir, em queda, inativo: estimado pela órbita e pelo catálogo), comboios de lançamentos recentes com as
+# passagens e se se veem a olho nu, céu e dados do escolhido. Dados: CelesTrak (órbitas e catálogo) em
+# ~/.cache/dashd/starlink.json, atualizados ao abrir quando têm mais de 12 h. A posição é a do Tracker.
+[[menu]]
+id = "starlink"
+label = "Starlink"
+img = "starlink.png"
+color = "#58A6FF"
+type = "provider"
+provider = "starlink"
+devices = ["deck3"]
+
 [[menu]]
 id = "adsb"
 label = "ADS-B"
@@ -200,6 +213,32 @@ unit = "ais-catcher"
 group = "sdr"
 url = "http://127.0.0.1:8119"      # servidor web do serviço ais-catcher (navios e trajetos)
 map_style = "simples"
+
+# APRS (só no DashDeck³ e na web): estações no mapa (tocar segue; trajeto de quem se mexe), lista, mensagens trocadas
+# na rede e pacotes. Fontes: a internet (APRS-IS, à volta da posição do Tracker) e o rádio (serviço --user dashd-aprs:
+# rtl_fm + direwolf no RTL-SDR, ligado na página Controlo e desligado ao sair). O rádio nunca transmite; pela internet
+# só com indicativo e tx = true no aprs.toml local (mensagens escritas e acks; nunca a posição).
+[[menu]]
+id = "aprs"
+label = "APRS"
+img = "aprs.png"
+color = "#B392F0"
+type = "provider"
+provider = "aprs"
+devices = ["deck3"]
+unit = "dashd-aprs"
+group = "sdr"
+range_km = 150                     # raio do filtro do APRS-IS
+max_age = 120                      # min: estações sem pacotes há mais do que isto saem da lista e do mapa
+gain = 40                          # dB do rádio (0 = automático)
+# ppm = 0                          # erro do RTL-SDR; por omissão o da calibração do Tracker
+map_style = "simples"
+# is = false                       # sem internet: só o rádio
+# O indicativo e o envio ficam em ~/.config/dashd/aprs.toml (fora do repositório): callsign = "XX0XXX", tx = true
+# freqs = [{mhz = 144.800, name = "APRS na Europa"}, {mhz = 145.825, name = "ISS e satélites"}]
+# keep_running = true              # o rádio continua ligado depois de sair da box
+# lat = 38.72                      # posição fixa (por omissão a do Tracker)
+# lon = -9.14
 
 [[menu]]
 id = "sonde"

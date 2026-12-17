@@ -19,7 +19,8 @@ Também se pode entrar com `http://<ip>:8765/web/?token=<token>` (útil para um 
 do endereço: a página redireciona e fica só o cookie.
 
 Para trocar o token (por exemplo, depois de o mostrar a alguém), apague o ficheiro e reinicie o serviço:
-gera-se outro e todos os navegadores voltam a pedi-lo.
+gera-se outro e todos os navegadores voltam a pedi-lo. Também pode escrever no ficheiro um token à sua
+escolha, com pelo menos 8 caracteres (mais curto, o serviço troca-o por um gerado), e reiniciar o serviço.
 
 ## Segurança
 

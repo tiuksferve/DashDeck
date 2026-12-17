@@ -280,6 +280,17 @@ EXPORT("dd_clock") uint32_t *dd_clock(int face, int w, int h, float t, int shift
 
 EXPORT("dd_clock_zone") int dd_clock_zone(int face, int x, int y) { return anim_clock_zone(face, x, y); }
 EXPORT("dd_clock_faces") int dd_clock_faces(void) { return ANIM_CLOCK_FACES; }
+// face retro: cor dos píxeis (guardada no navegador) e o nome da cor em s_str (devolve o comprimento)
+EXPORT("dd_clock_pal") void dd_clock_pal(int pal) { s_clk.pal = ((pal % CLK_RETRO_PALS) + CLK_RETRO_PALS) % CLK_RETRO_PALS; }
+EXPORT("dd_clock_pals") int dd_clock_pals(void) { return CLK_RETRO_PALS; }
+EXPORT("dd_clock_pal_name") int dd_clock_pal_name(int pal)
+{
+    const char *n = anim_retro_pal_name(pal);
+    int len = (int)strlen(n);
+    char *o = dd_str(len);
+    if (o) memcpy(o, n, len);
+    return len;
+}
 // nome da face em s_str (devolve o comprimento)
 EXPORT("dd_clock_name") int dd_clock_name(int face)
 {

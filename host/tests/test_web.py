@@ -101,6 +101,16 @@ def test_load_token_creates_private_file(tmp_path, monkeypatch):
     assert web.load_token() == t   # o mesmo nas vezes seguintes
 
 
+def test_load_token_keeps_own_token(tmp_path, monkeypatch):
+    f = tmp_path / "web-token"
+    monkeypatch.setattr(web, "TOKEN_FILE", f)
+    f.write_text("abcdefghij\n")           # escolhido à mão: 10 caracteres servem
+    assert web.load_token() == "abcdefghij"
+    f.write_text("abc\n")                  # curto demais: é substituído por um gerado
+    t = web.load_token()
+    assert len(t) == 32 and f.read_text().strip() == t
+
+
 def test_not_web_path():
     handled, w = run("/ctl")
     assert handled is False and w.buf == b""

@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import math
+import re
 import struct
 import subprocess
 import threading
@@ -107,6 +108,25 @@ def describe(t: dict) -> str:
     return f"Telemetria {t.get('mode') or '?'}{rate}"
 
 
+HAM = ((28e6, 29.7e6), (144e6, 146e6), (430e6, 440e6), (1240e6, 1300e6))
+OSCAR = re.compile(r"^[A-Z]{2}-\d{1,3}$")   # designação OSCAR (AO-91, SO-50, PO-101...)
+
+
+def is_ham(f: float) -> bool:
+    return any(a <= f <= b for a, b in HAM)
+
+
+def sat_name(n: int, st: dict, tle_name: str) -> str:
+    """Nome a mostrar: o do SatNOGS, com a designação OSCAR à frente quando existe (é por ela que os radioamadores os
+    conhecem: SO-50, AO-91, RS-44...)."""
+    name = STATIONS.get(n) or st.get("name") or tle_name
+    if n not in STATIONS:
+        osc = next((x for x in (y.strip() for y in (st.get("names") or "").split(",")) if OSCAR.match(x)), None)
+        if osc and osc not in name:
+            name = f"{osc} {name}"
+    return name[:20]
+
+
 def update_db() -> tuple[int, str]:
     """Descarrega e junta os dados; devolve (nº de satélites, erro)."""
     try:
@@ -120,6 +140,22 @@ def update_db() -> tuple[int, str]:
     except Exception as e:
         log.warning("tracker: atualizar: %s", e)
         return 0, str(e)[:60]
+    now = time.time()
+    out = build_db(tles, txs, sats, sn_tle, now)
+    try:
+        DB.parent.mkdir(parents=True, exist_ok=True)
+        DB.write_text(json.dumps({"t": now, "sats": out}))
+    except OSError as e:
+        return 0, str(e)[:60]
+    log.info("tracker: %d satélites (%d estações, %d rádio amador, %d CW)", len(out),
+             *(sum(1 for s in out if s["cat"] == c) for c in range(3)))
+    return len(out), ""
+
+
+def build_db(tles: dict, txs: list, sats: dict, sn_tle: dict, now: float) -> list[dict]:
+    """Escolhe os satélites que se podem ouvir e os seus transmissores. Conta como de amador o transmissor com serviço
+    "Amateur" ou, nas bandas de amador, "Unknown" (no SatNOGS mais de metade dos de amador, incluindo o SO-50 e o
+    FO-29, não têm o serviço preenchido)."""
     by: dict[int, list] = {}
     for t in txs:
         n, f = t.get("norad_cat_id"), t.get("downlink_low")
@@ -128,11 +164,11 @@ def update_db() -> tuple[int, str]:
         st = sats.get(n)
         if not st or st.get("status") != "in orbit":
             continue
-        ham = 144e6 <= f <= 146e6 or 430e6 <= f <= 440e6
-        if t.get("service") != "Amateur" and not (n in STATIONS and ham):   # estações: só as das bandas de amador
+        svc, ham = t.get("service"), is_ham(f)
+        if not (ham if n in STATIONS else svc == "Amateur" or (svc == "Unknown" and ham)):   # estações: só as bandas de amador
             continue
         by.setdefault(n, []).append(t)
-    out, now = [], time.time()
+    out = []
     for n, tl in by.items():
         if n in STATIONS:
             cat = 0
@@ -173,17 +209,9 @@ def update_db() -> tuple[int, str]:
             tx.append({"f": t["downlink_low"], "hi": t.get("downlink_high") if t.get("downlink_high") != t["downlink_low"] else None,
                        "up": t.get("uplink_low"), "mode": t.get("mode") or "?", "desc": (t.get("description") or "")[:60],
                        "what": describe(t), "play": play_mode(t.get("mode")), "type": t.get("type", "")})
-        name = STATIONS.get(n) or sats[n].get("name") or tle[0]
-        out.append({"id": n, "name": name[:20], "cat": cat, "tle": [tle[1], tle[2]], "tx": tx[:8]})
+        out.append({"id": n, "name": sat_name(n, sats[n], tle[0]), "cat": cat, "tle": [tle[1], tle[2]], "tx": tx[:8]})
     out.sort(key=lambda s: (s["cat"], s["name"]))
-    try:
-        DB.parent.mkdir(parents=True, exist_ok=True)
-        DB.write_text(json.dumps({"t": now, "sats": out}))
-    except OSError as e:
-        return 0, str(e)[:60]
-    log.info("tracker: %d satélites (%d estações, %d rádio amador, %d CW)", len(out),
-             *(sum(1 for s in out if s["cat"] == c) for c in range(3)))
-    return len(out), ""
+    return out
 
 
 def load_db() -> dict:

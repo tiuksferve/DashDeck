@@ -66,6 +66,7 @@
 | 0.15.2 | Frase "TELA PEQUENA, GRANDES POSSIBILIDADES!" na animação Pixels (fonte com `!` e `,`) |
 | 0.15.3 | Tela de carregamento com 5 s no mínimo (a animação estica-se) |
 | 0.15.4 | A frase também no Nascer do sol |
+| — | (só host) Box APRS (DashDeck³ e web): estações pelo APRS-IS (só leitura) e pelo rádio (`aprsrx.py`, rtl_fm + direwolf, serviço `dashd-aprs`); lista com filtros, mapa com trajetos e seguir, mensagens e boletins, pacotes; descodificador próprio (`aprsparse.py`, com Mic-E); mensagens pela internet com o indicativo do `aprs.toml` local (acks e novas tentativas), ícones dos símbolos no mapa, ISS automática em 145,825. O rádio nunca transmite |
 | — | (só host) Box Sondas: radiossondas RS41 com o descodificador do SondeDeck (receptor sem janela `sonderx.py`, serviço `dashd-sonde`); frequências europeias com Lisboa no topo, mapa com rebentamento e pouso previsto, dados, altitude e estatísticas |
 | — | (só host) Box Stocks: cotações do Yahoo Finance, logotipos em cache local, gráfico do dia |
 | — | (só host) Serviços: 16 serviços (DashDeck, CamDeck, SSH, VNC, tar1090, GPS mux...), serviços do utilizador, arranque no boot, estado lido numa só chamada |

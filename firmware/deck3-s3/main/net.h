@@ -32,6 +32,7 @@ typedef struct {
 } net_info_t;
 
 void net_init(void);
+void net_power_save(bool on);   // poupança do Wi-Fi (ligada com o ecrã apagado)
 void net_get_info(net_info_t *out);
 const char *net_state_text(net_state_t s);
 

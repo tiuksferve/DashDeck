@@ -151,9 +151,12 @@ Só no **DashDeck³**:
 |---|---|---|
 | Rádio | FM pelo RTL-SDR, som na coluna do cubo: rádios de Lisboa e varrimento da banda, régua de frequências que se arrasta, RDS (nome e texto), espectro, cascata; bater nos lados do cubo muda de estação | ok |
 | Tracker de satélites | Passagens das próximas 24 h pela posição do GPS (estações espaciais, rádio amador, CW; dados do CelesTrak e do SatNOGS), frequências e modos, mapa com a área de alcance, céu com o trajeto e o sentido, e Ouvir: o SDR na frequência e no modo do satélite com o Doppler corrigido durante toda a passagem, cascata e calibração do RTL-SDR | novo (falta ouvir uma passagem forte) |
+| Starlink | Os Starlink no céu agora, pela cor do estado (em uso, a subir, em queda, inativo; estimado pela órbita e pelo catálogo do CelesTrak), comboios de lançamentos recentes com as passagens e se se veem a olho nu, céu com todos os pontos e dados do escolhido | novo |
+| APRS | Estações APRS pela internet (APRS-IS, só leitura) e pelo rádio (RTL-SDR com o direwolf, 144,800 ou 145,825 MHz): lista com filtros, mapa com trajetos e seguir uma estação, dados (Mic-E, meteo, objetos), mensagens e boletins trocados na rede, pacotes crus. Escrever mensagens pela internet com o indicativo (no `aprs.toml` local), ícones dos símbolos no mapa e troca automática para 145,825 nas passagens da ISS. O rádio nunca transmite | novo |
 | SNN | Rede neuronal de impulsos que corre no cubo, com populações para a audição (microfone), o tato (ecrã) e o equilíbrio (IMU) e aprendizagem por STDP: associa sentidos estimulados ao mesmo tempo | ok |
 | Varanda | Cena animada do cão Romeu na varanda, com o tempo, dia e noite, e aviões, navios e sondas que o uConsole recebe | ok |
-| Relógio do cubo | Faces paisagem (com lago), aurora boreal, cubo (letreiro LED com data e tempo), temporizador e alarme guardados no cubo | ok |
+| Relógio do cubo | Faces paisagem (com lago), aurora boreal, cubo (letreiro LED com data e tempo), temporizador e alarme guardados no cubo, e retro (o digital do DashDeck, com 6 cores à escolha) | ok |
+| Girar o cubo | Config › Girar: a box que abre ao girar o cubo em pé para a direita e para a esquerda, com o ecrã rodado; ao voltar a pô-lo em pé, volta ao que estava | novo |
 | Notificações e MeshDeck | Avisos em pixel art por cima de tudo, som das mensagens recebidas (com interruptor) e histórico | ok |
 | Relay | O cubo fora de casa, pela Internet (MQTT com TLS) | ok |
 | Web | As telas do cubo num navegador da rede local, adaptadas à janela: mapas, céus, cascata e som do Tracker, Rádio, Pomodoro, faces do relógio e avisos em pixel art (o código do cubo em WebAssembly). Pomodoro, temporizador e alarme do navegador, independentes do cubo. Ver [docs/web.md](docs/web.md) | novo |
@@ -187,6 +190,10 @@ host/                 lado do uConsole (Python 3.11, /usr/bin/python3)
   radio.py, radiod.py box Rádio do cubo: processo, estações, e a desmodulação FM e o RDS (rtl_tcp + numpy/scipy)
   sattrack.py         Tracker de satélites: dados (CelesTrak, SatNOGS), passagens (SGP4), mapa, céu, cascata
   satrxd.py           receptor do Tracker: rtl_sdr, Doppler num oscilador numérico, NFM/USB/LSB/CW, calibração
+  starlink.py         box Starlink: dados (CelesTrak), estado estimado, posições em vetor, comboios e passagens
+  aprs.py             box APRS: arquivo de estações e mensagens, APRS-IS, páginas
+  aprsparse.py        descodificador APRS (posições, comprimidas, Mic-E, objetos, mensagens, meteo)
+  aprsrx.py           receptor APRS por rádio (rtl_fm + direwolf), serviço --user dashd-aprs
   varanda.py          dados da varanda do cubo (tempo, aviões, navios, sondas)
   relay.py            relay pela Internet (MQTT) para o cubo fora de casa
   notifications.py    histórico de avisos (box Notificações)

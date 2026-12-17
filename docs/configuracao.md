@@ -176,6 +176,31 @@ Radiossondas RS41 (ver [uso.md](uso.md#sondas)).
 
 O dashd escreve a frequência e as opções em `~/.config/dashd/sonde.env` antes de ligar o serviço.
 
+### `aprs`
+APRS (ver [uso.md](uso.md#aprs-só-no-dashdeck³-e-na-web)). Só no DashDeck³ e na web.
+
+| Opção | Padrão | Descrição |
+|---|---|---|
+| `is` | `true` | `false` desliga a internet (APRS-IS): só o rádio |
+| `is_server`, `is_port` | `rotate.aprs2.net`, `14580` | Servidor APRS-IS |
+| `range_km` | `150` | Raio do filtro do APRS-IS à volta da posição |
+| `callsign` | | Indicativo (com SSID, se se quiser): entra no APRS-IS com ele e recebe as mensagens para ele. Sem ele entra só de leitura com um nome genérico. **Pôr em `~/.config/dashd/aprs.toml`**, fora do repositório |
+| `tx` | `false` | `true` (no `aprs.toml`): entra com o passcode, envia as mensagens escritas e confirma as que chegam. A posição nunca é enviada |
+| `max_age` | `120` | Minutos sem pacotes até a estação sair da lista e do mapa |
+| `unit` | `dashd-aprs` | Serviço `--user` do rádio (`host/dashd-aprs.service`, que corre `host/aprsrx.py`: rtl_fm + direwolf) |
+| `group` | `sdr` | Serviços do sistema parados ao ligar o rádio (readsb, ais-catcher) |
+| `gain` | `40` | Ganho do RTL-SDR em dB (0 = automático) |
+| `ppm` | a calibração do Tracker | Correção de frequência do RTL-SDR (sem ela, a do card **Calibrar o SDR** do Tracker, ou 0) |
+| `freqs` | 144,800 e 145,825 | Lista `{ mhz, name }` mostrada no Controlo |
+| `keep_running` | `false` | `true` mantém o rádio ligado ao sair da box |
+| `lat`, `lon` | a do Tracker | Posição fixa (centro do filtro e do mapa, distâncias) |
+| `map`, `map_style`, `map_url` | | Iguais aos do `adsb` |
+
+O `~/.config/dashd/aprs.toml` (TOML, fora do repositório) junta-se às opções da box e tem prioridade; é lá que ficam o `callsign` e o `tx`. Os pacotes enviados levam o destino `APZDDK` (experimental). O modo **ISS automático** fica no `state.json` da box.
+
+O dashd escreve a frequência e as opções em `~/.config/dashd/aprs.env` antes de ligar o serviço. O direwolf corre só
+para receber: sem saída de áudio nem PTT e sem as portas KISS e AGW.
+
 ### `camera`
 Câmara do CamDeck (ver [uso.md](uso.md#câmara)). O dashd fala com o `camd` pela API local e entra com o
 token de `~/.config/camdeck/local-token` (criado pelo camd, só aceite em ligações de 127.0.0.1); não

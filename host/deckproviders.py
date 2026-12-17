@@ -272,6 +272,14 @@ def fmt_dur(h: float) -> str:
     return f"{int(h)} h {int(h % 1 * 60):02d} min"
 
 
+def turn_cfg(dev_id: str) -> dict:
+    """Box aberta ao girar o cubo para a direita ("r") e para a esquerda ("l"); "" = nada. Por aparelho."""
+    d = load_state().get("devices", {}).get(dev_id, {})
+    return {"r": d.get("turn_r", "pomodoro"), "l": d.get("turn_l", "")}
+
+
+RETRO_PALS = ["Âmbar", "Verde", "Ciano", "Vermelho", "Branco", "Violeta"]   # face retro do relógio (anim.c)
+
 IDLE_CHOICES = [(15, "15 s"), (30, "30 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"), (600, "10 min"), (0, "nunca")]
 
 
@@ -282,7 +290,7 @@ class ConfigProvider(DeckProvider):
     escurecer/apagar ficam no dashd (~/.config/dashd/deck3.json), por aparelho.
     """
 
-    PAGES = ["Ecrã e som", "Bateria", "Wi-Fi", "Aparelho", "Sensores"]
+    PAGES = ["Ecrã e som", "Girar", "Bateria", "Wi-Fi", "Aparelho", "Sensores"]
 
     def __init__(self, node, app):
         super().__init__(node, app)
@@ -291,6 +299,7 @@ class ConfigProvider(DeckProvider):
         self.scanning = False
         self.nm: dict[str, str] | None = None
         self._asked: dict[str, float] = {}
+        self.pick: str | None = None   # Girar: a escolher a box do lado "r" ou "l"
 
     # --- utilitários
     def ask(self, what: dict, every: float) -> None:
@@ -352,7 +361,8 @@ class ConfigProvider(DeckProvider):
 
     def render(self, page: int = 0) -> dict:
         title = f"Config · {self.PAGES[page]}"
-        body = [self.page_display, self.page_battery, self.page_wifi, self.page_device, lambda: super(ConfigProvider, self).render(1)][page]()
+        body = [self.page_display, self.page_turn, self.page_battery, self.page_wifi, self.page_device,
+                lambda: super(ConfigProvider, self).render(1)][page]()
         return {"title": title, **body}
 
     # --- páginas
@@ -368,11 +378,48 @@ class ConfigProvider(DeckProvider):
                 {"id": "vol", "label": "Volume", "v": h.get("vol", 60), "min": 0, "max": 100, "step": 5,
                  "unit": "%", "color": "#B48CFF"},
             ],
-            "rows": [["Escurecer após", name.get(dim, f"{dim} s")], ["Apagar após", name.get(off, f"{off} s")]],
+            "rows": [["Escurecer após", name.get(dim, f"{dim} s")], ["Apagar após", name.get(off, f"{off} s")],
+                     ["Relógio retro", RETRO_PALS[int(h.get("clkpal", 0)) % len(RETRO_PALS)]]],
             "buttons": [{"id": "dim", "label": "Escurecer", "color": "#2A323D"},
                         {"id": "off", "label": "Apagar", "color": "#2A323D"},
+                        {"id": "clkpal", "label": "Cor do relógio", "color": "#2A323D"},
                         {"id": "beep", "label": "Testar som"}],
         }
+
+    SIDES = {"r": ("Girar para a direita", "botões do lado direito"),
+             "l": ("Girar para a esquerda", "botões do lado esquerdo")}
+
+    def page_turn(self) -> dict:
+        """Girar: que box abre ao girar o cubo 90° em pé, para cada lado; ao voltar a pô-lo em pé, volta ao que estava."""
+        app = self.app
+        if not self.session or not hasattr(app, "turn_targets"):
+            return {"tpl": "text", "text": "Só no DashDeck³"}
+        cfg = turn_cfg(self.session.id)
+        targets = app.turn_targets()
+        names = {n["id"]: name for n, name in targets}
+        if self.pick:
+            cur = cfg[self.pick]
+            items = [{"id": "pick:", "label": "Nada", "sub": "Girar não abre nada", "color": "#8A97A8",
+                      **({"border": "#58A6FF"} if not cur else {})}]
+            for n, name in targets:
+                it = {"id": "pick:" + n["id"], "label": name, "color": n.get("color", "#E6EDF3")}
+                if n.get("type") == "pomodoro":
+                    it["sub"] = "Abre no próprio cubo, também sem o uConsole"
+                if n["id"] == cur:
+                    it.update(border="#58A6FF", right="escolhida", rcolor="#58A6FF")
+                items.append(it)
+            return {"tpl": "list", "title": f"Config · {'Direita' if self.pick == 'r' else 'Esquerda'}", "items": items,
+                    "buttons": [{"id": "pick_cancel", "label": "Cancelar", "color": "#2A323D"}]}
+        items = []
+        for k, (label, how) in self.SIDES.items():
+            nid = cfg[k]
+            items.append({"id": "turn:" + k, "label": label, "right": "Mudar",
+                          "sub": f"Abre: {names.get(nid, 'nada' if not nid else nid + ' (já não existe)')} · {how}",
+                          "color": "#E6EDF3"})
+        items.append({"id": "-", "label": "Como funciona", "color": "#8A97A8",
+                      "sub": "Com o cubo em pé, gire-o 90° e pouse-o: abre a box escolhida, com o ecrã rodado. "
+                             "Ao voltar a pô-lo em pé, volta ao que estava aberto. Os jogos não contam (usam o IMU)."})
+        return {"tpl": "list", "items": items}
 
     def estimate(self, b: dict) -> str:
         """Tempo até vazia/cheia pela inclinação da última meia hora (mesmo estado de carga)."""
@@ -520,6 +567,15 @@ class ConfigProvider(DeckProvider):
 
     def on_tap(self, item: str):
         s = self.session
+        if item.startswith("turn:"):
+            self.pick = item[5:]
+            return None
+        if item.startswith("pick:") and self.pick and s:
+            self.set_dev_state(**{f"turn_{self.pick}": item[5:]})
+            side, self.pick = self.pick, None
+            if hasattr(self.app, "send_turns"):
+                self.app.send_turns()
+            return f"{self.SIDES[side][0]}: {'nada' if not item[5:] else 'guardado'}"
         if item == "relay" and hasattr(self.app, "set_relay_enabled"):   # interruptor do relay (cubo e dashd)
             on = not self.app.relay_enabled()
             self.app.set_relay_enabled(on)
@@ -577,6 +633,14 @@ class ConfigProvider(DeckProvider):
             self.set_dev_state(dim=dim, off=off)
             s.send({"t": "idle", "dim": dim, "off": off})
             return None
+        if btn_id == "pick_cancel":
+            self.pick = None
+            return None
+        if btn_id == "clkpal":   # cor da face retro do relógio (no cubo também: toque longo na face)
+            v = (int(s.hello.get("clkpal", 0)) + 1) % len(RETRO_PALS)
+            s.hello["clkpal"] = v
+            s.send({"t": "clkpal", "v": v})
+            return f"Relógio retro: {RETRO_PALS[v].lower()}"
         if btn_id == "icc":
             cur = self.last("bat").get("icc", 0)
             s.send({"t": "bat_cfg", "icc": self.next_icc(cur)})
@@ -606,6 +670,7 @@ class ConfigProvider(DeckProvider):
         super().on_leave()
         self.scan = None
         self.scanning = False
+        self.pick = None
         self.nm = None
         self._asked.pop("nm", None)
 

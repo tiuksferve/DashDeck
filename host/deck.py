@@ -222,8 +222,8 @@ def group_uconsole(items: list[dict], ids: list[str]) -> list[dict]:
 
 
 def group_satelites(items: list[dict], ids: list[str]) -> list[dict]:
-    """Box "Satélites" (o satélite): dentro, o GPS com o mapa do céu (host/icons/ceu.png) e o Tracker; o resumo é o
-    do Tracker (próxima passagem) ou, sem ele, o do GPS."""
+    """Box "Satélites" (o satélite): dentro, o GPS com o mapa do céu (host/icons/ceu.png), o Tracker e os Starlink; o
+    resumo é o do Tracker (próxima passagem) ou, sem ele, o do GPS."""
     items = [{**i, "img": "ceu.png"} if i.get("id") == "gps" and not i.get("img") else i for i in items]
     return group_box(items, ids, {"id": "satelites", "label": "Satélites", "img": "emoji:🛰️"},
                      lambda ins: next((i for i in ins if i.get("provider") == "sattrack"), None) or
@@ -289,6 +289,19 @@ class DeckMixin:
                 providers.REGISTRY[name] = cls
         import sattrack
         providers.REGISTRY["sattrack"] = sattrack.TrackerProvider   # Tracker de satélites (box Satélites)
+        import starlink
+        providers.REGISTRY["starlink"] = starlink.StarlinkProvider   # Starlink no céu (box Satélites)
+        import aprs
+        providers.REGISTRY["aprs"] = aprs.AprsProvider               # APRS: mapa, mensagens e pacotes
+
+        def aprs_nodes(items):
+            for n in items:
+                if n.get("provider") == "aprs":
+                    yield n
+                yield from aprs_nodes(n.get("items", []))
+        for n in aprs_nodes(cfg.get("menu", [])):   # a recolha (internet e rádio) começa já, com a box fechada
+            threading.Timer(5, aprs.AprsProvider, (n, self)).start()
+            break
 
     @staticmethod
     def relay_enabled() -> bool:
@@ -674,6 +687,61 @@ class DeckMixin:
             from dashd import launch
             launch(act[7:])
 
+    # --- giro do cubo (Config › Girar): a box de cada lado
+    TURN_NO = ("game", "home", "backlight", "launch", "shell")   # os jogos usam o IMU; o resto não é uma tela
+
+    def turn_choice(self, side: str) -> dict | None:
+        """A box escolhida para o giro (side "r" ou "l") no menu do cubo, ou None."""
+        import deckproviders
+        nid = deckproviders.turn_cfg(self.session.dev.id)[side]
+        path = _find_path(self.root, nid) if nid else None
+        return path[-1] if path and path[-1].get("type") not in self.TURN_NO else None
+
+    def send_turns(self) -> None:
+        """Diz ao cubo o que fazer em cada giro: 0 nada, 1 o Pomodoro dele, 2 rodar o ecrã (a box vem do dashd)."""
+        modes = {}
+        for k in "rl":
+            n = self.turn_choice(k)
+            modes[k] = 0 if not n else 1 if n.get("type") == "pomodoro" else 2
+        self.link.send({"t": "turns", **modes})
+
+    def turn_event(self, ori: str) -> None:
+        """{"t":"imu","ori":"up|left|right"} (o cubo em pé, parado, depois de girar). De em pé para um lado abre a
+        box escolhida para esse lado; ao voltar a em pé, volta ao ecrã que estava aberto."""
+        dev = self.session.dev
+        prev, dev.turn_prev = getattr(dev, "turn_prev", "up"), ori
+        if prev == "up" and ori in ("left", "right"):
+            node = self.turn_choice(ori[0])
+            if not node or node.get("type") == "pomodoro":   # o Pomodoro é o cubo que o abre
+                return
+            dev.turn_saved, dev.turn_node = list(self.stack), node
+            path = _find_path(self.root, node["id"]) or [node]
+            self.stack = [self.root] + [p for p in path[:-1] if p.get("type") == "submenu"]
+            self.activate(node)
+        elif ori == "up" and prev in ("left", "right") and getattr(dev, "turn_saved", None):
+            t = dev.turn_node.get("type")
+            if t in ("varanda", "snn", "radio"):   # abertos por cima, no próprio cubo
+                self.link.send({"t": t, "show": False})
+            self.stack, dev.turn_saved = dev.turn_saved, None
+            self.show()
+
+    def turn_targets(self) -> list[tuple[dict, str]]:
+        """Boxes que se podem escolher para o giro: (box, nome com o grupo), pela ordem do menu do cubo."""
+        out = []
+
+        def walk(node, prefix):
+            for it in self.menu_items(node):
+                if it.get("type") in self.TURN_NO or it.get("id") == "config":
+                    continue
+                if it.get("type") == "submenu" and all(c.get("type") in self.TURN_NO for c in self.menu_items(it)):
+                    continue   # ex.: a box Jogos
+                name = prefix + it.get("label", it["id"])
+                out.append((it, name))
+                if it.get("type") == "submenu":
+                    walk(it, name + " · ")
+        walk(self.root, "")
+        return out
+
     def current_provider(self):
         cur = self.node()
         owner = cur["id"] if cur.get("type") == "provider" else cur.get("owner") if cur.get("type") == "detail" else None
@@ -714,6 +782,7 @@ class DeckMixin:
                 self.link.send({"t": "bat?", "n": 2})
                 self.link.send({"t": "ls", "path": "icons"})   # ícones que o cartão já tem
                 self.link.send({"t": "ls", "path": "varanda"})   # imagens da varanda do Romeu
+                self.send_turns()
                 self._relay_provision(data)
             return
         if t == "ls" and data.get("path") == "varanda":
@@ -754,10 +823,15 @@ class DeckMixin:
             dev.icons = {n[:-4] for n, _size, is_dir in data.get("items", []) if n.endswith(".bin") and not is_dir}
             dev.icons_known = True
             return
+        if t == "clkpal":   # cor da face retro do relógio, mudada no cubo (toque longo)
+            dev.hello["clkpal"] = int(data.get("v", 0))
+            return
         if t not in self.DECK_MSGS:
             return super().handle(kind, data)
         if not self.esp_ready:
             return
+        if t == "imu" and data.get("ori"):
+            self.turn_event(str(data["ori"]))
         prov = self.current_provider()
         if t == "key":
             if prov and hasattr(prov, "on_event") and isinstance(prov, deckproviders.Provider):
@@ -837,6 +911,9 @@ class DeckMixin:
                     self.esp_w, self.esp_h = w, h
                     self.bg_sent = None
                     self.show()
+                return
+            elif t == "diag":   # estado do som no navegador (audio.js), para diagnóstico no registo
+                log.info("web: som no navegador: %s", {k: v for k, v in data.items() if k != "t"})
                 return
             elif t == "home" and self.esp_ready:
                 self.stack = [self.root]

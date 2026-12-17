@@ -2155,9 +2155,114 @@ static void face_timer(const clock3_t *c, float t)
     (void)t;
 }
 
+// ---- face retro: o mostrador digital do DashDeck (dígitos 3x5 em blocos, os "8" apagados por trás, os segundos
+// em quadradinhos, linhas de varrimento) num LCD de uma cor só, à escolha
+static const uint32_t RETRO_PAL[CLK_RETRO_PALS][4] = {   // fundo, apagado, aceso, meia cor
+    {0x170F04, 0x2A1D0A, 0xFFB000, 0x8A5C00},   // âmbar (o do DashDeck)
+    {0x07120A, 0x12261A, 0x7DFF6A, 0x3C8A34},   // verde
+    {0x051216, 0x0E252C, 0x5EF2FF, 0x2B7D88},   // ciano
+    {0x180606, 0x2E0F0D, 0xFF4A3D, 0x8A2620},   // vermelho
+    {0x0D0E11, 0x1E2027, 0xF2F4F8, 0x7A808C},   // branco
+    {0x120818, 0x25122F, 0xC77DFF, 0x6A3C8A},   // violeta
+};
+
+const char *anim_retro_pal_name(int pal)
+{
+    static const char *N[CLK_RETRO_PALS] = {"ÂMBAR", "VERDE", "CIANO", "VERMELHO", "BRANCO", "VIOLETA"};
+    return N[((pal % CLK_RETRO_PALS) + CLK_RETRO_PALS) % CLK_RETRO_PALS];
+}
+
+static const char *G35[10] = {"111101101101111", "010110010010111", "111001111100111", "111001111001111",
+                              "101101111001001", "111100111001111", "111100111101111", "111001001001001",
+                              "111101111101111", "111101111001111"};
+
+static void big35(int d, int x, int y, int cell, int gap, uint32_t col)
+{
+    const char *g = G35[d < 0 || d > 9 ? 8 : d];
+    for (int r = 0; r < 5; r++)
+        for (int k = 0; k < 3; k++)
+            if (g[r * 3 + k] == '1') rect(x + k * cell, y + r * cell, cell - gap, cell - gap, col);
+}
+
+static void retro_text(const char *s, int x, int y, int sc, uint32_t col)
+{
+    uint32_t *buf = B;
+    int w = BW, h = BH, st = BS;
+    pfont_draw(buf, w, h, st, s, x, y, sc, col, 0, -1);
+    B = buf; BW = w; BH = h; BS = st;
+}
+
+static void face_retro(const clock3_t *c, float t)
+{
+    (void)t;
+    const uint32_t *P = RETRO_PAL[((c->pal % CLK_RETRO_PALS) + CLK_RETRO_PALS) % CLK_RETRO_PALS];
+    const uint32_t bg = P[0], gh = P[1], on = P[2], dim = P[3];
+    fill(bg);
+    int dx = (c->shift % 3 - 1) * 4, dy = (c->shift / 3 - 1) * 4;   // desloca-se um pouco a cada minuto (AMOLED)
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    bool ok = tm.tm_year > 120;
+    char s[48];
+    if (ok) {
+        snprintf(s, sizeof(s), "%s %d", c->date, tm.tm_year + 1900);
+        retro_text(s, 24 + dx, 36 + dy, 3, on);
+    }
+    // segundos em pequeno, em cima à direita
+    for (int i = 0; i < 2; i++) {
+        int x = BW - 24 - 42 + i * 24 + dx;
+        big35(8, x, 30 + dy, 6, 1, gh);
+        if (ok) big35(i ? tm.tm_sec % 10 : tm.tm_sec / 10, x, 30 + dy, 6, 1, dim);
+    }
+    // HH:MM em blocos de 26 px
+    const int cell = 26, gap = 4, y0 = 104 + dy, xs[4] = {19, 123, 279, 383};
+    int dg[4] = {tm.tm_hour / 10, tm.tm_hour % 10, tm.tm_min / 10, tm.tm_min % 10};
+    for (int i = 0; i < 4; i++) {
+        big35(8, xs[i] + dx, y0, cell, gap, gh);
+        if (ok) big35(dg[i], xs[i] + dx, y0, cell, gap, on);
+    }
+    bool col_on = ok && tm.tm_sec % 2 == 0;
+    rect(227 + dx, y0 + cell, cell - gap, cell - gap, col_on ? on : gh);
+    rect(227 + dx, y0 + 3 * cell, cell - gap, cell - gap, col_on ? on : gh);
+    // os 60 segundos
+    int sec = ok ? tm.tm_sec : -1;
+    for (int i = 0; i < 60; i++)
+        rect(31 + i * 7 + dx, 266 + dy, 5, 5, i < sec ? dim : i == sec ? on : gh);
+    rect(24 + dx, 290 + dy, BW - 48, 2, gh);
+    // previsão do uConsole
+    int wy = 314 + dy;
+    if (c->has_wx) {
+        if (c->has_icon)
+            for (int j = 0; j < 16; j++)
+                for (int i = 0; i < 16; i++) {
+                    int k = c->icon[j * 16 + i];
+                    if (k <= 0 || k >= 8) continue;
+                    uint32_t v = c->icon_pal[k];
+                    int lum = ((v >> 16 & 255) * 3 + (v >> 8 & 255) * 6 + (v & 255)) / 10;
+                    rect(28 + i * 4 + dx, wy + j * 4, 4, 4, lum > 110 ? on : dim);
+                }
+        snprintf(s, sizeof(s), "%d\xC2\xB0", c->temp);
+        retro_text(s, 112 + dx, wy + 4, 7, on);
+        snprintf(s, sizeof(s), "MAX %d\xC2\xB0", c->tmax);
+        retro_text(s, 300 + dx, wy + 4, 3, on);
+        snprintf(s, sizeof(s), "MIN %d\xC2\xB0", c->tmin);
+        retro_text(s, 300 + dx, wy + 36, 3, dim);
+        snprintf(s, sizeof(s), "CHUVA %d%%", c->rain);
+        retro_text(s, 28 + dx, wy + 84, 3, on);
+    } else {
+        retro_text("SEM PREVISAO", 28 + dx, wy + 20, 3, dim);
+    }
+    if (c->bat >= 0) {
+        snprintf(s, sizeof(s), "BAT %d%%%s", c->bat, c->chg ? "+" : "");
+        retro_text(s, BW - 24 - pfont_width(s, 2) + dx, BH - 36 + dy, 2, dim);
+    }
+    for (int y = 1; y < BH; y += 2)   // linhas de varrimento
+        for (int x = 0; x < BW; x++) blend(x, y, 0x000000, 36);
+}
+
 const char *anim_clock_name(int face)
 {
-    static const char *N[ANIM_CLOCK_FACES] = {"PAISAGEM", "AURORA", "CUBO", "TEMPORIZADOR E ALARME"};
+    static const char *N[ANIM_CLOCK_FACES] = {"PAISAGEM", "AURORA", "CUBO", "TEMPORIZADOR E ALARME", "RETRO"};
     return N[((face % ANIM_CLOCK_FACES) + ANIM_CLOCK_FACES) % ANIM_CLOCK_FACES];
 }
 
@@ -2167,6 +2272,10 @@ void anim_clock_draw(int face, uint32_t *buf, int w, int h, int stride, float t,
     B = buf; BW = w; BH = h; BS = stride;
     if (face == CLK_FACE_TIMER) {
         face_timer(c, t);
+        return;
+    }
+    if (face == CLK_FACE_RETRO) {
+        face_retro(c, t);
         return;
     }
     if (face == 2) {   // o cubo a rodar, a hora às cores, a bateria e, por baixo, o letreiro LED (data e tempo)

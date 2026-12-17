@@ -736,6 +736,18 @@ bool net_handle_cfg(const cJSON *msg, link_via_t via)
 
 // ------------------------------------------------------------------------------------------ init
 
+// Poupança do Wi-Fi: com o modem a dormir entre beacons (MIN_MODEM) cada mensagem esperava pelo DTIM do router e o
+// ping ao cubo ia de 0,4 a 2,8 s, com perdas (medido a 16/12 com -33 dBm). Sem poupança fica nos ms, mas gasta mais:
+// por isso só com o ecrã aceso; apagado (ou a dormir) volta à poupança.
+void net_power_save(bool on)
+{
+    static int cur = -1;
+    if (cur == (int)on) return;
+    if (esp_wifi_set_ps(on ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE) != ESP_OK) return;   // Wi-Fi ainda por iniciar
+    cur = on;
+    ESP_LOGI(TAG, "Wi-Fi: poupança %s", on ? "ligada" : "desligada");
+}
+
 void net_init(void)
 {
     s_ev = xEventGroupCreate();
@@ -757,7 +769,7 @@ void net_init(void)
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
     esp_wifi_set_storage(WIFI_STORAGE_RAM);   // as redes vivem na nossa NVS, não na do driver
     esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);       // poupança com latência aceitável
+    esp_wifi_set_ps(WIFI_PS_NONE);            // ecrã aceso: sem poupança (net_power_save muda com o ecrã)
     ESP_ERROR_CHECK(esp_wifi_start());
     strlcpy(s_mdns_hn, hn, sizeof(s_mdns_hn));
     relay_init();   // o mDNS liga-se só para procurar o deckd (discover)

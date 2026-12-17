@@ -856,6 +856,7 @@ bool ui_bl_off(void)
 
 static void idle_check(void)
 {
+    net_power_save(s_bl_state >= 2);   // ecrã apagado: Wi-Fi com poupança; aceso: sem (latência de ms)
     if (s_notif || s_prog || s_pomo || s_bl_state == 3) return;   // o Pomodoro fica sempre aceso enquanto está de lado
     uint32_t idle = lv_display_get_inactive_time(NULL) / 1000;
     if (s_bl_state == 0 && s_dim_s > 0 && idle >= (uint32_t)s_dim_s) {
@@ -2491,6 +2492,7 @@ static void clock_load(void)
     c->alh = (hm / 60) % 24;
     c->alm = hm % 60;
     c->alon = store_get("alon", 0) != 0;
+    c->pal = (int)store_get("clkpal", 0) % CLK_RETRO_PALS;
 }
 
 static void clock_save(void)
@@ -2605,9 +2607,22 @@ static void clock_tick(lv_timer_t *t)
     fr_submit(f, el);
 }
 
+// cor da face retro: guardada no cubo; o dashd fica a saber (Config › Ecrã e som)
+static void clock_set_pal(int pal)
+{
+    s_clk_data.pal = ((pal % CLK_RETRO_PALS) + CLK_RETRO_PALS) % CLK_RETRO_PALS;
+    store_set("clkpal", s_clk_data.pal);
+    char v[4];
+    snprintf(v, sizeof(v), "%d", s_clk_data.pal);
+    link_send_event("clkpal", "v", v, NULL, NULL);
+}
+
 static void clock_face_name(void)
 {
-    lv_label_set_text(s_clk_name, anim_clock_name(s_clk_face));
+    if (s_clk_face == CLK_FACE_RETRO)
+        lv_label_set_text_fmt(s_clk_name, "%s · %s", anim_clock_name(s_clk_face), anim_retro_pal_name(s_clk_data.pal));
+    else
+        lv_label_set_text(s_clk_name, anim_clock_name(s_clk_face));
     lv_obj_remove_flag(s_clk_name, LV_OBJ_FLAG_HIDDEN);
     s_clk_name_until = esp_timer_get_time() + 1500000;
 }
@@ -2670,6 +2685,10 @@ static void clock_ev(lv_event_t *e)
         store_set("clkface", s_clk_face);
         clock_face_name();
         lv_indev_wait_release(lv_indev_active());   // o gesto não conta também como toque
+    } else if (code == LV_EVENT_LONG_PRESSED && s_clk_face == CLK_FACE_RETRO) {   // retro: muda a cor
+        clock_set_pal(s_clk_data.pal + 1);
+        clock_face_name();
+        lv_indev_wait_release(lv_indev_active());   // e não conta como toque (que voltava atrás)
     } else if (code == LV_EVENT_LONG_PRESSED_REPEAT) {   // manter o dedo numa seta repete
         int z = clock_zone_at();
         if (z != CZ_NONE && z != CZ_TGO && z != CZ_TRESET && z != CZ_AON) clock_zone(z);
@@ -2736,6 +2755,7 @@ static void clock_apply(const cJSON *scr)
     lv_obj_add_event_cb(s_clk, clock_ev, LV_EVENT_GESTURE, NULL);
     lv_obj_add_event_cb(s_clk, clock_ev, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(s_clk, clock_ev, LV_EVENT_LONG_PRESSED_REPEAT, NULL);
+    lv_obj_add_event_cb(s_clk, clock_ev, LV_EVENT_LONG_PRESSED, NULL);
     if (!fr_open(&s_clk_fr, s_clk, W, H, clk_draw_fn)) {
         lv_obj_delete(s_clk);
         s_clk = NULL;
@@ -3941,13 +3961,41 @@ void ui_imu_event(int ev)
     radio_imu(ev);
 }
 
+// ---- giro do cubo (Config › Girar): o que abre ao girá-lo 90° em pé, para cada lado (guardado no cubo, para o
+// Pomodoro abrir também sem o uConsole). TURN_BOX: a box escolhida é aberta pelo dashd (recebe {"t":"imu","ori"})
+// e o cubo roda o ecrã inteiro (o ecrã e a camada de cima, com os avisos) para ficar direito para quem olha.
+enum { TURN_NONE, TURN_POMO, TURN_BOX };
+static int s_turn_mode[2] = {TURN_POMO, TURN_NONE};   // [direita, esquerda]
+static int s_turned;                                  // ecrã rodado: 0 não, 1 girado à direita, 2 à esquerda
+
+static void turn_rotate(int side)
+{
+    // girado à direita (botões à direita) o conteúdo roda 90° no sentido contrário ao dos ponteiros (como o Pomodoro)
+    int32_t a = side == 1 ? 2700 : side == 2 ? 900 : 0;
+    lv_obj_t *o[2] = {s_scr, lv_layer_top()};
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_style_transform_pivot_x(o[i], W / 2, 0);
+        lv_obj_set_style_transform_pivot_y(o[i], H / 2, 0);
+        lv_obj_set_style_transform_rotation(o[i], a, 0);
+        lv_obj_invalidate(o[i]);
+    }
+    s_turned = side;
+}
+
 void ui_orient(int ori)
 {
     if (s_game_obj) return;   // a jogar o cubo inclina-se e roda: não abre o Pomodoro
     if (!bsp_display_lock(500)) return;
     s_rot_test = false;
-    if (ori == 1) pomo_show(false);   // girado à direita: Pomodoro; à esquerda já não abre a varanda (é uma box)
-    else if (!s_pomo_box) pomo_hide();   // aberto pela box: o regresso a em pé não o fecha
+    if (ori == 1 || ori == 2) {
+        int m = s_turn_mode[ori - 1];
+        if (m == TURN_POMO) pomo_show(false);
+        else if (!s_pomo_box) pomo_hide();
+        if (m == TURN_BOX) turn_rotate(ori);   // a box vem do dashd
+    } else {
+        if (!s_pomo_box) pomo_hide();   // aberto pela box: o regresso a em pé não o fecha
+        if (s_turned) turn_rotate(0);
+    }
     wake_nolock();
     bsp_display_unlock();
 }
@@ -4468,6 +4516,7 @@ void ui_send_hello(link_via_t via)
     cJSON_AddStringToObject(o, "rlhost", relay_host());  // broker guardado ("" = o dashd envia as credenciais)
     cJSON_AddBoolToObject(o, "rlen", relay_enabled());    // interruptor do relay (o dashd mantém-no igual)
     cJSON_AddStringToObject(o, "id", net_device_id());
+    cJSON_AddNumberToObject(o, "clkpal", s_clk_data.pal);   // cor da face retro do relógio
     cJSON_AddNumberToObject(o, "w", W);
     cJSON_AddNumberToObject(o, "h", H);
     cJSON_AddStringToObject(o, "via", link_via_name(via));
@@ -4733,6 +4782,20 @@ static void ui_handle_msg(const cJSON *msg, link_via_t via)
     else if (!strcmp(t, "screen")) show_screen(msg);
     else if (!strcmp(t, "update")) update_screen(msg);
     else if (!strcmp(t, "shot")) shot_take();
+    else if (!strcmp(t, "clkpal")) {   // {"t":"clkpal","v":n}: cor da face retro do relógio (Config)
+        clock_set_pal(jint(msg, "v", 0));
+        if (s_clk && s_clk_face == CLK_FACE_RETRO) clock_face_name();
+    }
+    else if (!strcmp(t, "turnrot")) turn_rotate(jint(msg, "v", 0) % 3);   // testes: ecrã rodado como num giro
+    else if (!strcmp(t, "turns")) {   // {"t":"turns","r":0|1|2,"l":0|1|2}: Config › Girar (TURN_*)
+        for (int i = 0; i < 2; i++) {
+            const cJSON *v = cJSON_GetObjectItem(msg, i ? "l" : "r");
+            if (!cJSON_IsNumber(v) || v->valueint < TURN_NONE || v->valueint > TURN_BOX) continue;
+            s_turn_mode[i] = v->valueint;
+            store_set(i ? "turn_l" : "turn_r", v->valueint);
+        }
+        if (s_turned && s_turn_mode[s_turned - 1] != TURN_BOX) turn_rotate(0);
+    }
     else if (!strcmp(t, "perf")) perf_report();
     else if (!strcmp(t, "clkface")) {   // {"t":"clkface","v":n}: muda a face do relógio (testes e capturas)
         s_clk_face = ((jint(msg, "v", 0) % ANIM_CLOCK_FACES) + ANIM_CLOCK_FACES) % ANIM_CLOCK_FACES;
@@ -4963,6 +5026,8 @@ void ui_init(lv_display_t *disp)
     clock_load();
     s_po.today = store_get("po_today", 0);
     s_po.yday = store_get("po_yday", -1);
+    s_turn_mode[0] = (int)store_get("turn_r", TURN_POMO) % 3;
+    s_turn_mode[1] = (int)store_get("turn_l", TURN_NONE) % 3;
     bsp_display_lock(0);   // 0 = esperar o tempo que for preciso
     anim_init();
     emoji_fonts_init();

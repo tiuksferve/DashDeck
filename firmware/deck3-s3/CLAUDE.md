@@ -134,6 +134,9 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
   + Doppler por oscilador numérico, NFM/USB/LSB/CW). No cubo só mudou: `{"t":"stream","on"}` liga a fila de áudio
   (sem passar pela box Rádio), `{"t":"vol","d"}` relativo, e o céu do `plot.c` ganhou `path`, cor por satélite,
   `texts` e `noleg`. A cascata é um JPEG no canvas `live` (o mesmo caminho da câmara).
+- **Starlink (0.24.3):** tudo no host (`host/starlink.py`: CelesTrak GP + SATCAT, estado estimado, posições dos 11 mil
+  em vetor pela parte secular do SGP4, comboios). No cubo só mudou: o céu do `plot.c` ganhou `dots`/`dotc` (pontos de
+  raio 2, até 1200, por baixo dos trajetos).
 - **Áudio contínuo (0.21.8):** a tarefa `tone` passou a prioridade 10 (com 4, a descodificação dos JPEG da cascata
   atrasava a escrita no I2S e o som picotava sem a fila esvaziar); `{"t":"stream","ms"}` muda a fila alvo (Tracker
   600 ms, Rádio 300). `stats` traz `aq` (fila, ms) e `au` (falhas).
@@ -223,3 +226,13 @@ tudo se faz aqui. A união com o DashDeck segue `docs/deck3/unificacao.md`.
 - **AMOLED:** evitar imagens fixas muito tempo (o `idle` escurece aos 60 s e apaga aos 300 s).
 - **Dados pessoais:** nada de indicativo, utilizador ou número de série da placa nos ficheiros (a exceção são os
   créditos do "Sobre", por decisão do dono).
+- **Giro e face retro (0.25.0):** Config › Girar escolhe a box de cada lado (`turns`: 0 nada, 1 Pomodoro local, 2
+  box do dashd). Com 2, `turn_rotate()` põe `transform_rotation` (2700 à direita, 900 à esquerda) no `s_scr` e no
+  `lv_layer_top()`: o LVGL desenha numa camada transformada (PSRAM, ARGB8888) e transforma os toques; ~3× mais
+  lento a redesenhar. O BSP não tem rotação em tempo real (o `rot`/MADCTL é experimental e não roda o toque).
+  Face 4 do relógio = retro (`face_retro` no `anim.c`, cor em `clock3_t.pal`, NVS `clkpal`, toque longo muda).
+- **Wi-Fi sem poupança com o ecrã aceso (0.26.0, 16/12):** com `WIFI_PS_MIN_MODEM` sempre, o ping ao cubo ia de 0,4
+  a 2,8 s com 20% de perdas (−33 dBm; o router respondia em 6 ms e o CPU do cubo estava ~90% parado): cada mensagem
+  esperava pelo DTIM. `net_power_save()` (chamado no `idle_check`) põe `WIFI_PS_NONE` com o ecrã aceso ou escurecido
+  e `MIN_MODEM` com ele apagado (`s_bl_state >= 2`). Ícones APRS no `plot.c` (`car` roda com o rumo; `house`,
+  `digi`, `gate`, `person`, `wx`), iguais no `app.js` da web.

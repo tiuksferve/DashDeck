@@ -697,7 +697,14 @@ function drawTracks(g, tracks) {
 const ICON = {
   plane: [[0, -16, -3, -9, 3, -9], [-3, -9, 3, -9, 3, 10], [-3, -9, 3, 10, -3, 10], [0, -7, -17, 5, 17, 5], [0, 5, -8, 14, 8, 14]],
   ship: [[0, -18, -7, -6, 7, -6], [-7, -6, 7, -6, 6, 15], [-7, -6, 6, 15, -6, 15]],
+  // APRS (as mesmas do plot.c do cubo)
+  car: [[-4, -14, 4, -14, 7, -10], [-4, -14, 7, -10, 7, 12], [-4, -14, 7, 12, -7, 12], [-4, -14, -7, 12, -7, -10]],
+  house: [[0, -15, -13, -2, 13, -2], [-9, -2, 9, -2, 9, 12], [-9, -2, 9, 12, -9, 12]],
+  digi: [[0, -15, -13, 7, 13, 7], [0, 15, -13, -7, 13, -7]],
+  gate: [[0, -14, -12, 0, 12, 0], [-12, 0, 12, 0, 0, 14]],
+  person: [[0, -4, -10, 14, 10, 14]],
 };
+const ICON_TURN = new Set(['plane', 'ship', 'car']);   // os que têm frente rodam com o rumo
 function drawIcon(g, shape, x, y, hd, col) {
   const dark = hex(C.plotBg);
   if (shape === 'balloon') {
@@ -711,8 +718,17 @@ function drawIcon(g, shape, x, y, hd, col) {
     }
     return;
   }
-  const tris = ICON[shape === 'ship' ? 'ship' : 'plane'];
-  const rad = ((typeof hd === 'number' ? hd : 0) * Math.PI) / 180, sn = Math.sin(rad), cs = Math.cos(rad), K = 0.75;
+  if (shape === 'wx') {   // nuvem
+    for (const pass of [0, 1]) {
+      const cc = pass ? col : dark, e = pass ? 0 : 1.5;
+      circle(g, x - 5, y + 1, 4 + e, cc); circle(g, x + 1, y - 3, 6 + e, cc); circle(g, x + 6, y + 2, 4 + e, cc);
+      g.fillStyle = cc; g.fillRect(x - 6 - e, y + 1 - e, 14 + 2 * e, 6 + 2 * e);
+    }
+    return;
+  }
+  const tris = ICON[ICON[shape] ? shape : 'plane'];
+  const turn = ICON_TURN.has(shape) || !ICON[shape];
+  const rad = ((turn && typeof hd === 'number' ? hd : 0) * Math.PI) / 180, sn = Math.sin(rad), cs = Math.cos(rad), K = 0.75;
   const path = () => {
     g.beginPath();
     for (const t of tris) {
@@ -725,6 +741,7 @@ function drawIcon(g, shape, x, y, hd, col) {
   };
   path(); g.strokeStyle = dark; g.lineWidth = 3; g.lineJoin = 'round'; g.stroke();
   path(); g.fillStyle = col; g.fill();
+  if (shape === 'person') { circle(g, x, y - 8, 5.5, dark); circle(g, x, y - 8, 4, col); }
 }
 
 function drawTag(g, tag, w, h) {
@@ -884,6 +901,17 @@ function drawSky(g, p, w, h) {
     g.strokeStyle = col; g.lineWidth = wdt; g.lineJoin = 'round'; g.lineCap = 'round';
     g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
   };
+  // "dots": [az, el, cor, az, el, cor, ...] com "dotc": [cores]: muitos pontos pequenos (Starlink), por baixo do resto
+  if (Array.isArray(p.dots)) {
+    const pal = (p.dotc || []).map((c) => color(c, C.text));
+    const rd = Math.max(2, Math.round(R / 110));
+    for (let k = 0; k + 2 < p.dots.length; k += 3) {
+      const a = p.dots[k], e = p.dots[k + 1];
+      if (typeof a !== 'number' || typeof e !== 'number') continue;
+      const [x, y] = xy(a, e);
+      circle(g, x, y, rd, pal[p.dots[k + 2]] || hex(C.text));
+    }
+  }
   for (const pg of p.paths || []) {
     const col = color(pg[0], C.sub);
     const pts = (pg[1] || []).filter((v) => typeof v[0] === 'number' && typeof v[1] === 'number').map((v) => xy(v[0], v[1]));

@@ -63,7 +63,7 @@ Precisa do MeshDeckWeb a correr, ligado ao nó e com `--local-api on` (ver [inst
 - Se o MeshDeckWeb estiver parado, a tela avisa e mostra um botão **Iniciar MeshDeckWeb**.
 
 ### GPS
-No DashDeck³, o GPS fica dentro da box **Satélites** da tela inicial (ícone de satélite), junto com o [Tracker](#tracker-de-satélites-só-no-dashdeck); lá dentro, o GPS tem o ícone de mapa do céu.
+No DashDeck³, o GPS fica dentro da box **Satélites** da tela inicial (ícone de satélite), junto com o [Tracker](#tracker-de-satélites-só-no-dashdeck) e os [Starlink](#starlink-só-no-dashdeck-e-na-web); lá dentro, o GPS tem o ícone de mapa do céu.
 
 - **Fonte**, por esta ordem (o GPS usa-se sempre; só fica para o meshtasticd se ele o tiver bloqueado):
   - **MeshDeckWeb** (`/api/local/gps`), quando ele tem o GPS ao vivo (fix, DOP e céu). Vê-se a cada pedido (cache de 1 s).
@@ -106,7 +106,7 @@ seguido e o resumo: quantos há e quantos têm posição; tocar no resumo abre a
     - Sem o monitor, o ADS-B funciona como antes: liga-se na tela e desliga-se ao sair, e não há avisos fora dela.
     - Desligar o monitor deixa o readsb ligado até sair da tela. Desligar o readsb (ou libertar o SDR, ou outro programa ficar com ele) desliga também o monitor, com um aviso.
     - O estado fica gravado: se o dashd reiniciar com o monitor ligado, volta a ligar o readsb (só se o SDR estiver livre).
-  - AIS: nome ou MMSI com o destino (ex.: `SANTA MARIA  » PT LIS`), tipo, velocidade, distância, há quanto tempo foi ouvido e país. Navios sem sinal há mais de 15 min saem da lista.
+  - AIS: nome ou MMSI com o destino (ex.: `SANTA MARIA  » PT LIS`), tipo, velocidade, distância, bandeira (país de registo, por extenso: Portugal, Libéria...) e há quanto tempo foi ouvido. A bandeira aparece também no detalhe e no painel do navio seguido. Navios sem sinal há mais de 15 min saem da lista.
   - Tocar abre o detalhe, com o botão **Seguir no mapa**.
 - **Origem e destino:**
   - ADS-B: o avião só transmite o indicativo do voo, por isso o dashd procura a rota no [adsbdb.com](https://www.adsbdb.com) e, se faltar, no [hexdb.io](https://hexdb.io) (só o indicativo sai do uConsole, nunca a posição). O detalhe mostra a **Companhia**, a **Origem**, as **Escalas** e o **Destino** com o código IATA, o nome do aeroporto e o país; o painel do mapa mostra a rota curta. Enquanto procura aparece "a procurar..."; sem resultado, "desconhecida". As bases são feitas por voluntários: uma rota do hexdb registada há mais de 2 anos fica a cinza, porque pode ter mudado. Voos privados e militares (sem indicativo de companhia) não têm rota. As respostas ficam em `~/.cache/dashd/routes.json` (24 h); `routes = false` desliga as consultas.
@@ -168,9 +168,11 @@ Páginas (swipe):
 ### Relógio
 Abre-se pelo botão **Relógio** do dock. É um ecrã inteiro, sem barra nem dock, com a hora, a data e a previsão do dia em pixel art.
 
-No DashDeck³ (faces paisagem, aurora, cubo e temporizador):
+No DashDeck³ (faces paisagem, aurora, cubo, temporizador e retro):
 
-<p><img src="deck3/img/relogio-paisagem.png" width="160" alt="Paisagem"> <img src="deck3/img/relogio-aurora.png" width="160" alt="Aurora"> <img src="deck3/img/relogio-cubo.png" width="160" alt="Cubo"> <img src="deck3/img/relogio-temporizador.png" width="160" alt="Temporizador e alarme"></p>
+<p><img src="deck3/img/relogio-paisagem.png" width="160" alt="Paisagem"> <img src="deck3/img/relogio-aurora.png" width="160" alt="Aurora"> <img src="deck3/img/relogio-cubo.png" width="160" alt="Cubo"> <img src="deck3/img/relogio-temporizador.png" width="160" alt="Temporizador e alarme"> <img src="deck3/img/relogio-retro.png" width="160" alt="Retro"></p>
+
+A face **retro** do DashDeck³ é o digital retro do DashDeck, refeito para o ecrã quadrado: a data e o ano em cima, os segundos em pequeno no canto, as horas e os minutos em blocos com os "8" apagados por trás, os 60 segundos em quadradinhos e, em baixo, o ícone, a temperatura, a máxima, a mínima e a chuva, com linhas de varrimento. Os píxeis podem ser âmbar (o do DashDeck), verde, ciano, vermelho, branco ou violeta: um toque longo na face passa à cor seguinte (o nome aparece em cima), ou em **Config › Ecrã e som › Cor do relógio**. A cor fica guardada no cubo. Na web, o toque longo também muda a cor, guardada no navegador.
 
 Nas cenas (paisagem, previsão, cidade), a hora, a data e o tempo ficam sobre uma sombra escura translúcida com as bordas esbatidas, e os números grandes têm contorno de 2 px com sombra projetada, para se lerem sobre céu claro, neve, nevoeiro ou nuvens.
 
@@ -376,7 +378,14 @@ Quatro ou mais palmas em ritmo ensinam esse período aos internos. Agitar o cubo
 
 
 ### Pomodoro (só no DashDeck³)
-Box **Pomodoro** na tela inicial: 25 min de foco, 5 de pausa e, a cada 4 focos, uma pausa longa de 15 min, em pixel art. Tocar no ecrã inicia ou pausa; **Reiniciar** volta ao início da fase (tocado outra vez, recomeça o ciclo) e **Pular** passa à fase seguinte. Em cima, a fase, a hora e os focos de hoje; os tomates mostram os focos do ciclo. **✕** (canto de cima à esquerda) ou o botão BOOT fecham; a contagem continua com o ecrã fechado e, no fim de cada fase, o cubo toca e avisa. Também abre pondo o cubo em pé e girando-o 90° para a direita (aí o BOOT inicia ou pausa e voltar a pôr o cubo direito fecha); a contagem é a mesma.
+Box **Pomodoro** na tela inicial: 25 min de foco, 5 de pausa e, a cada 4 focos, uma pausa longa de 15 min, em pixel art. Tocar no ecrã inicia ou pausa; **Reiniciar** volta ao início da fase (tocado outra vez, recomeça o ciclo) e **Pular** passa à fase seguinte. Em cima, a fase, a hora e os focos de hoje; os tomates mostram os focos do ciclo. **✕** (canto de cima à esquerda) ou o botão BOOT fecham; a contagem continua com o ecrã fechado e, no fim de cada fase, o cubo toca e avisa. Também abre pondo o cubo em pé e girando-o 90° para a direita (aí o BOOT inicia ou pausa e voltar a pôr o cubo direito fecha); a contagem é a mesma. O lado e a box que abre ao girar escolhem-se em **Config › Girar** (ver abaixo).
+
+### Girar o cubo (só no DashDeck³)
+Em **Config › Girar** escolhe-se o que abre ao girar o cubo 90° em pé, para cada lado: **Girar para a direita** (botões do lado direito) e **Girar para a esquerda**. Tocar num deles mostra a lista das boxes do cubo (as que estão dentro de outras aparecem com o grupo, ex.: "Satélites · Starlink"), mais **Nada**. Por omissão, a direita abre o Pomodoro e a esquerda não abre nada.
+- Com o cubo em pé, gire-o para o lado e pouse-o: ao fim de quase um segundo parado abre a box escolhida, com o ecrã rodado para ficar direito. Ao voltar a pô-lo em pé, o ecrã volta ao normal e ao que estava aberto.
+- O **Pomodoro** abre no próprio cubo, mesmo sem o uConsole. As outras boxes vêm do dashd: sem ligação, o ecrã roda mas não abre nada.
+- Os **Jogos** não se podem escolher (usam a inclinação) e, com um jogo aberto, girar não faz nada.
+- Com o ecrã rodado, o cubo desenha mais devagar (um ecrã inteiro leva cerca de 0,5 s em vez de 0,16 s): as listas e os mapas funcionam, mas deslizar e as animações ficam menos suaves. Os swipes de mudar de página e de voltar seguem a orientação do painel, não a de quem olha.
 
 ### Jogos (só no DashDeck³)
 Box **Jogos** na tela inicial, com quatro jogos em estilo de 16 bits que correm no próprio cubo. Em todos, a barra de baixo tem **✕** (fechar), **Novo** (outra partida) e, nos que usam a inclinação, **Nivelar**; à direita, o estado (tempo, pontos, recorde). Ao abrir, em **Novo** e em **Nivelar**, o cubo mede durante 0,3 s a posição em que está e essa passa a ser o "plano" (a inclinação conta a partir daí). Enquanto um jogo está aberto, rodar o cubo não abre o Pomodoro e as pancadas são só do jogo. Os recordes ficam guardados no cubo.
@@ -427,4 +436,55 @@ Páginas, por esta ordem (swipe para os lados):
 
 **Calibrar o SDR:** o oscilador do RTL-SDR tem um erro de alguns ppm (a 437 MHz, cada ppm são ~0,44 kHz), que em CW e SSB pode tirar o sinal do canal. A calibração mede 7 estações FM fortes de Lisboa (uns 35 s, com o SDR livre) e guarda a mediana em `~/.config/dashd/sattrack.json`; o card mostra o valor e a dispersão entre estações. O `satrxd` corrige esse erro no mesmo oscilador numérico do Doppler. As estações FM também têm pequenos desvios próprios, por isso fica um resto de ±1–2 ppm: em CW/SSB, afine com **±100**. Convém calibrar com o RTL-SDR já quente.
 
-**Dados:** os elementos orbitais (TLE) vêm do CelesTrak (grupos "stations" e "amateur"; os que faltam, do SatNOGS) e os transmissores da base do SatNOGS, juntos em `~/.config/dashd/sats.json`. Descarregam-se na primeira abertura e com **Atualizar dados**; convém atualizar a cada poucos dias (os TLE envelhecem). Só saem do uConsole esses pedidos; a posição não sai. As passagens calculam-se no uConsole (SGP4), de 10 em 10 min ou quando a posição muda.
+**Dados:** os elementos orbitais (TLE) vêm do CelesTrak (grupos "stations" e "amateur"; os que faltam, do SatNOGS) e os transmissores da base do SatNOGS, juntos em `~/.config/dashd/sats.json`. Entram os satélites em órbita com transmissores ativos de rádio amador: os marcados como de amador no SatNOGS e, nas bandas de amador (10 m, 2 m, 70 cm, 23 cm), também os que não têm o serviço indicado (é o caso do SO-50 e do FO-29). Os que só emitem telemetria de dados entram se estiverem no grupo "amateur" do CelesTrak. Quando existe, a designação OSCAR vem à frente do nome (AO-91, RS-44, PO-101...). Descarregam-se na primeira abertura e com **Atualizar dados**; convém atualizar a cada poucos dias (os TLE envelhecem). Só saem do uConsole esses pedidos; a posição não sai. As passagens calculam-se no uConsole (SGP4), de 10 em 10 min ou quando a posição muda.
+
+### Starlink (só no DashDeck³ e na web)
+
+Dentro da box **Satélites**. Mostra os satélites Starlink que estão no céu onde o uConsole está (a mesma posição do Tracker), o estado de cada um e os comboios de lançamentos recentes.
+
+**Estado** (estimado: a SpaceX não o publica; a cor é a mesma na lista e no céu):
+- **Em uso** (verde): na camada de serviço.
+- **A subir** (azul): lançado há menos de 120 dias e ainda abaixo da órbita final, ou a ganhar mais de 1 km de altitude por dia.
+- **Em queda** (vermelho): abaixo de 300 km, muito abaixo dos outros satélites do mesmo lançamento (25 km ou mais) ou a perder mais de 1 km por dia. São os que estão a ser desorbitados para reentrarem e arderem na atmosfera, ou avariados a cair.
+- **Inativo** (cinzento): o catálogo do CelesTrak não o dá como operacional.
+
+A cada atualização dos dados guarda-se a altitude de cada satélite (um ponto por dia, 10 dias). Com uns dias de história, a subida e a descida passam a contar e o estado fica mais certo.
+
+**Comboios** ("Starlink trains"): logo depois do lançamento, os satélites viajam em fila, a poucos segundos uns dos outros, e ao anoitecer ou ao amanhecer veem-se a olho nu como um colar de pontos a atravessar o céu. Contam como comboio os lançamentos dos últimos 45 dias que ainda têm pelo menos 6 satélites juntos (dentro de 40° da órbita, uns 10 minutos). Em uma ou duas semanas espalham-se e deixam de ser comboio. Para cada um calculam-se as passagens das próximas 36 h com algum satélite acima de 10°: hora, elevação máxima, direção, quantos passam e se se veem a olho nu (o Sol abaixo de −6° aqui, ou seja, céu escuro, e o comboio ainda ao sol lá em cima).
+
+Páginas, por esta ordem (swipe para os lados):
+- **Lista:** os dados (quantos há de cada estado e de quando são; **Atualizar** descarrega de novo) e quantos estão **no céu agora**, por estado e quantos estão ao sol (com o céu escuro, são os que se podem ver). Depois os **comboios**, com a passagem a decorrer (etiqueta **NO CÉU**), a próxima visível a olho nu ou a próxima. Por fim **todos os satélites no céu agora** (costumam ser 500 a 600), do mais alto para o mais baixo, com a elevação, o estado, a altitude, a velocidade vertical e a direção; os que estão **em queda** têm o cartão vermelho. A velocidade vertical (↓ a descer, ↑ a subir, por dia) mede-se pelas altitudes guardadas a cada atualização; nos primeiros dias, sem essa história, é estimada pelos elementos da órbita e leva um **~** (ex.: ↓~93 m/d), e é menos certa nos satélites que estão a usar os motores. A lista reordena-se de 30 em 30 s; entretanto os que se põem ficam com **pôs-se**. No cubo aparecem 40 de cada vez: **↓ Seguintes** e **↑ Anteriores** mudam de página; na web aparecem todos. Tocar num satélite ou num comboio escolhe-o e abre o Céu.
+- **Céu:** todos os Starlink acima do horizonte (costumam ser 500 a 600), em pontos pequenos com a cor do estado; os do comboio escolhido a âmbar. Por cima, o escolhido com o trajeto da passagem (a de agora, a próxima ou, num comboio, a do comboio). Em baixo, as contagens por estado. Com o céu escuro, o cartão por baixo diz quantos estão ao sol.
+- **Satélite:** nome, estado e porquê, data de lançamento, NORAD e COSPAR, altitude média e inclinação, a velocidade vertical (medida ou estimada), quantos do mesmo lançamento estão em órbita e a altitude mediana deles, o estado no catálogo, onde está agora (azimute, elevação, distância, ao sol ou na sombra, altitude atual) e a próxima passagem. Num comboio, também a passagem do comboio e se se vê a olho nu.
+
+Sem nada escolhido, o escolhido é o satélite mais alto no céu.
+
+**Dados:** as órbitas (GP) e o catálogo (SATCAT: data de lançamento, estado operacional) de todos os Starlink em órbita, do CelesTrak, em `~/.cache/dashd/starlink.json`, e a história das altitudes em `starlink-hist.json`. Descarregam-se ao abrir quando têm mais de 12 h e com **Atualizar**, mas nunca com menos de 2 h, como pede o CelesTrak. São uns 8 MB por atualização. Só saem do uConsole esses pedidos; a posição não sai. As posições dos 11 mil satélites calculam-se no uConsole, em vetor com o numpy, pela parte secular do SGP4 (décimas de grau de erro no céu, uns 15 ms). O satélite escolhido usa o SGP4 completo.
+
+### APRS (só no DashDeck³ e na web)
+
+O APRS é a rede de rádio amador onde estações fixas, carros, balões e estações meteorológicas mandam a posição e mensagens curtas em 144,800 MHz (na Europa), repetidas pelos digipeaters e levadas para a internet pelos iGates. O rádio só ouve. Pela internet, com o indicativo configurado, pode-se escrever mensagens (ver **Escrever**); a posição nunca é enviada.
+
+**Fontes** (juntam-se; a mesma estação pode chegar pelas duas):
+- **Internet** (APRS-IS): ligação só de leitura a um servidor aprs2.net, com as estações num raio de 150 km da posição (a mesma do Tracker: GPS, Meshtastic, a do Relógio ou `lat`/`lon` no config). Não usa o SDR e está sempre ligada, mesmo com a box fechada, por isso as estações e as mensagens vão-se juntando. Com o indicativo em `~/.config/dashd/aprs.toml` (`callsign`) também chegam as mensagens para ele, venham de onde vierem.
+- **Rádio:** o RTL-SDR do uConsole com o direwolf (o serviço `dashd-aprs`, ligado na página Controlo). Partilha o SDR com o ADS-B, o AIS, as Sondas, o Rádio e o Tracker: ao ligar, pede confirmação se o SDR estiver em uso e pára o outro. Desliga-se ao sair da box (o SDR fica livre). Frequências: **144,800 MHz** (APRS na Europa) e **145,825 MHz** (a ISS e os satélites com digipeater, só durante as passagens). O cartão do 145,825 diz quando é a próxima passagem da ISS (calculada pelo Tracker) ou até quando está no céu. Com **ISS: automático** (o cartão logo a seguir; tocar muda), o rádio ligado em 144,800 passa sozinho para 145,825 durante a passagem e volta no fim; escolher uma frequência à mão durante a passagem desfaz a troca. Com a antena pequena do uConsole só se ouvem os digipeaters e as estações mais próximas.
+
+**Ícones no mapa** (pelo símbolo APRS): carro (roda com o rumo), casa, estrela (digipeater), losango (gateway, iGate, repetidor), nuvem (estação meteo), pessoa, avião, barco e balão; os outros são pontos.
+
+**Cores** (iguais na lista e no mapa): **verde** ouvida por rádio diretamente, **laranja** por rádio através de um digipeater, **lilás** só pela internet, **cinzento** sem notícias há mais de 30 min, **vermelho** emergência (Mic-E).
+
+Páginas, por esta ordem (swipe para os lados):
+- **Controlo:** a internet (estado, servidor, pacotes; tocar liga ou desliga), o rádio (frequência, pacotes, o último; tocar desliga) e as frequências (tocar ouve). Depois quantas estações há (e quantas por rádio), quantas com posição, quantas mensagens e boletins e quantos pacotes, cada uma a abrir a sua página.
+- **Lista:** as estações ouvidas nas últimas 2 h, da mais recente para a mais antiga: indicativo, tipo (pelo símbolo: carro, casa, digipeater, estação meteo, balão...), velocidade, temperatura (meteo), distância e direção, e por onde chegou. O primeiro cartão muda o filtro: todas, em movimento, ouvidas por rádio, meteo, objetos. No cubo aparecem 40 de cada vez (**↓ Seguintes** e **↑ Anteriores**). Tocar numa estação abre os dados dela.
+- **Mapa:** as estações com posição, o mesmo mapa do ADS-B e do AIS (arrastar desloca, **−** e **+** mudam o zoom, dois toques mostram os dados). As que se mexem levam a seta do rumo e o trajeto (6 h). **Tocar numa estação segue-a:** o mapa centra-se nela, com a etiqueta, e o trajeto dela fica mais grosso e mais comprido; tocar outra vez abre os dados. **Soltar** deixa de seguir.
+- **Mensagens:** as mensagens e boletins trocados na rede (as 60 mais recentes de 300 guardadas): quem manda, para quem, o texto e há quanto tempo; **ok** quando o destinatário confirmou (ack). As ouvidas por rádio estão a verde, os boletins a âmbar e as do seu indicativo a azul. As repetições (o emissor repete até receber a confirmação) contam como uma. Tocar numa abre a conversa entre as duas estações.
+- **Pacotes:** os últimos 60 pacotes, crus, com o tipo, de onde vieram (RF ou IS) e há quanto tempo. Tocar abre a estação.
+
+**Escrever** (com `callsign` e `tx = true` em `~/.config/dashd/aprs.toml`; o dashd entra no APRS-IS com o passcode do indicativo): o primeiro cartão das Mensagens é **Nova mensagem**; numa conversa há **Escrever para …**; nos dados de uma estação, **Escrever**. Abre o teclado do cubo (na web, a caixa de texto) com o destino em cima: tocar nele escolhe outro (conversas recentes, estações ouvidas, ou **Escrever o indicativo**). Até 67 caracteres; os acentos saem tirados, porque muitos rádios não os mostram. ✓ envia como o indicativo pela internet. A mensagem fica a azul na lista com **envio N** (o número de envios): repete-se aos 30 s, 1, 2 e 4 min até chegar a confirmação (**ok**) e passa a **sem resposta** se não chegar. As mensagens que chegam para o indicativo são confirmadas (ack) sozinhas, como o protocolo pede. Sem o indicativo, ou com o servidor a recusar o passcode, o cartão diz porquê e nada é enviado.
+
+**Chegar a um rádio em 144,800:** a mensagem sai só pela internet; quem a põe no ar é um iGate com emissor (IS→RF) que tenha ouvido o destino **diretamente** pouco antes (em geral nos últimos 30 min). Muitos iGates só recebem. Por isso, para chegar a um rádio (ex.: o Yaesu), ele tem de mandar a posição (beacon) e ser ouvido por um iGate com emissor; ser levado para a internet por um iGate só de receção (ou só através de digipeaters) não chega. O ack do rádio volta pelo mesmo caminho: sem iGate com emissor, a mensagem fica em **sem resposta** mesmo que tenha saído bem do DashDeck.
+
+**Dados de uma estação:** tipo, estado Mic-E (em viagem, em serviço, emergência...), posição e distância, velocidade, rumo, altitude, meteorologia (temperatura, humidade, pressão, vento, chuva), comentário, mensagem de estado, por onde chegou (rádio direto, rádio por qual digipeater, ou internet por qual iGate), quando foi ouvida e quantos pacotes, o trajeto (pontos e distância), o aparelho (pelo destino do pacote: APRSdroid, Kenwood, Yaesu, LoRa APRS...) e o caminho. **Seguir no mapa** e **Mensagens** (as dela).
+
+As estações (24 h), as mensagens e os trajetos ficam em `~/.cache/dashd/aprs/state.json` e voltam depois de reiniciar o dashd.
+

@@ -196,7 +196,7 @@ const Notif = {
 const DOW = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB'];
 const MON = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
 const CZ = { NONE: 0, TMIN_UP: 1, TMIN_DN: 2, TSEC_UP: 3, TSEC_DN: 4, TGO: 5, TRESET: 6, AH_UP: 7, AH_DN: 8, AM_UP: 9, AM_DN: 10, AON: 11 };
-const CLK_FACE_TIMER = 3;
+const CLK_FACE_TIMER = 3, CLK_FACE_RETRO = 4;
 
 const Clk = {
   on: false, face: 0, t0: 0, raf: 0, last: 0, bgKey: '', sceneKey: '', nameUntil: 0,
@@ -210,6 +210,8 @@ const Clk = {
     if (!this.on) {
       this.on = true;
       this.face = (+localStorage.getItem('dd_clkface') || 0) % Deck.ex.dd_clock_faces();
+      this.pal = +localStorage.getItem('dd_clkpal') || 0;
+      Deck.ex.dd_clock_pal(this.pal);
       Stage.open('clock');
       Stage.size(480, 480);
       this.t0 = performance.now();
@@ -248,10 +250,19 @@ const Clk = {
   },
 
   showName() {
-    const n = Deck.read(Deck.ex.dd_clock_name(this.face));
+    let n = Deck.read(Deck.ex.dd_clock_name(this.face));
+    if (this.face === CLK_FACE_RETRO) n += ' · ' + Deck.read(Deck.ex.dd_clock_pal_name(this.pal));
     $('sname').textContent = n;
     $('sname').hidden = false;
     this.nameUntil = performance.now() + 1500;
+  },
+
+  setPal(d) {   // face retro: cor dos píxeis (toque longo)
+    const n = Deck.ex.dd_clock_pals();
+    this.pal = ((this.pal || 0) + d + n) % n;
+    localStorage.setItem('dd_clkpal', this.pal);
+    Deck.ex.dd_clock_pal(this.pal);
+    this.showName();
   },
 
   setFace(d) {
@@ -570,6 +581,9 @@ const Rad = {
     const p = Stage.at(e);
     g = { x: p.x, y: p.y, t: performance.now() };
     if (Stage.owner === 'radio') Rad.down(p);
+    if (Stage.owner === 'clock' && Clk.face === CLK_FACE_RETRO) {   // toque longo: muda a cor
+      rep = setTimeout(() => { Clk.setPal(1); g.rep = true; }, 600);
+    }
     if (Stage.owner === 'clock' && Clk.face === CLK_FACE_TIMER) {   // manter o dedo numa seta repete
       const z = Deck.ex.dd_clock_zone(Clk.face, p.x, p.y);
       if (z && z !== CZ.TGO && z !== CZ.TRESET && z !== CZ.AON) {

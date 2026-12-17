@@ -24,6 +24,10 @@ está na placa) seria o próximo passo se um dia a tela ficar solta.
            ├─ stocks.py          cotações (Yahoo Finance) e logotipos em cache (box Stocks)
            ├─ sonderx.py         receptor RS41 sem janela (serviço --user dashd-sonde): rtl_fm → sox → rs41mod
            │                     do SondeDeck → ~/.cache/dashd/sonde/<série>.jsonl e status.json
+           ├─ aprs.py            box APRS: arquivo partilhado (estações, mensagens, trajetos em state.json),
+           │                     cliente APRS-IS só de leitura (thread) e leitor do rf.jsonl; aprsparse.py descodifica
+           ├─ aprsrx.py          receptor APRS sem janela (serviço --user dashd-aprs): rtl_fm → direwolf (só receção)
+           │                     → ~/.cache/dashd/aprs/rf.jsonl e rf-status.json
            ├─ routes.py          rotas dos voos pelo indicativo (adsbdb.com/hexdb.io, thread, cache em disco)
            ├─ wltop.py           janelas abertas (cliente Wayland em Python puro, wlr-foreign-toplevel)
            └─ xdgapps.py         aplicações a partir dos .desktop (cache de 30 s) e o .desktop de cada app_id
@@ -137,7 +141,7 @@ está na placa) seria o próximo passo se um dia a tela ficar solta.
 - `rings` (raios em px) e `rlabels`;
 - `cardinal` (N, S, E, W), `cross` (cruz central), `center` (marca do centro);
 - `msg` (aviso no centro) e `bg` (chave do fundo);
-- `pts`: `[x, y, cor, rótulo, rumo|null, cheio, ícone?]`, com x e y em px do canvas (até 80). O ícone opcional (`"plane"`, `"ship"`, `"balloon"`, 0.25.16) substitui o ponto: avião e navio rodados pelo rumo, com contorno escuro, escritos direto no buffer depois dos trajetos.
+- `pts`: `[x, y, cor, rótulo, rumo|null, cheio, ícone?]`, com x e y em px do canvas (até 80). O ícone opcional (`"plane"`, `"ship"`, `"balloon"`, 0.25.16; no DashDeck³ 0.26.0 também `"car"`, `"house"`, `"digi"`, `"gate"`, `"wx"`, `"person"`, para o APRS) substitui o ponto: avião, navio e carro rodados pelo rumo, com contorno escuro, escritos direto no buffer depois dos trajetos.
 - `drag`: `true` (0.25.17) torna o canvas arrastável: durante o arrasto o ESP desloca a imagem (translate) e, ao soltar, envia `{"t":"btn","btn":"pan:dx,dy"}`; dois toques enviam `btn` `mapinfo`; um toque (sem segundo em 0,4 s, e não junto a um botão) envia `btn` `tap:x,y` em px do canvas, que o host usa para seguir o alvo mais próximo (até 18 px, `map_tap`); um arrasto que começa a menos de 22 px da borda esquerda/direita é um swipe de página. Os providers de mapa (`map_view`) põem o mapa a toda a área sem `rows`, com Centrar/Soltar em `ctrl`.
 - `tag`: `[x, y, cor, "linha1\nlinha2.."]` (0.25.16): etiqueta do alvo seguido (até 4 linhas, a 1.ª na cor do alvo), numa caixa ao lado do ponto com um traço até ele. Os providers de mapa dão as linhas em `tag_lines(t)` e o ícone em `shape(t)`.
 - `tracks`: `[cor, largura (1 ou 2), pontos]`, desenhados por baixo dos pontos. Cada ponto são 4
@@ -213,7 +217,7 @@ enquanto o ESP desenhava, e o mapa aparecia pela metade. O fundo só é usado se
 
 ## ADS-B, AIS e o SDR
 
-- `TargetMapProvider` (em `providers.py`) é a base comum: card do serviço, lista, detalhe, mapa, trajetos e alvo seguido. `AdsbProvider` e `AisProvider` só dizem de onde vêm os dados, as cores e as linhas do detalhe. `SondeProvider` usa o mesmo mapa com cinco páginas e um serviço `--user` (os outros são do sistema); o rebentamento é calculado no dashd (`SondeFlight`), que lê o `.jsonl` aos poucos. Um processo de um serviço do utilizador com o SDR aberto aparece com o nome do serviço e é parado pelo `systemctl --user`, não morto.
+- `TargetMapProvider` (em `providers.py`) é a base comum: card do serviço, lista, detalhe, mapa, trajetos e alvo seguido. `AdsbProvider` e `AisProvider` só dizem de onde vêm os dados, as cores e as linhas do detalhe. `SondeProvider` usa o mesmo mapa com cinco páginas e um serviço `--user` (os outros são do sistema); o rebentamento é calculado no dashd (`SondeFlight`), que lê o `.jsonl` aos poucos. `AprsProvider` (em `aprs.py`) também: os dados vêm de um arquivo único por processo (`aprs.shared`), alimentado pelo APRS-IS e pelo `rf.jsonl` do `aprsrx.py` desde o arranque do dashd, mesmo com a box fechada; cinco páginas (Controlo, Lista, Mapa, Mensagens, Pacotes) e detalhes dinâmicos (`sta`, `conv`, `write`, `pick`, `call`). O `IsClient` também envia (só com `tx` e indicativo no `aprs.toml` local): mensagens com novas tentativas até ao ack e acks automáticos; o `RfReader` chama a cada 20 s o `hook` da ISS automática. Um processo de um serviço do utilizador com o SDR aberto aparece com o nome do serviço e é parado pelo `systemctl --user`, não morto. Os filhos do próprio dashd (o `rtl_tcp` do Rádio, o `satrxd` do Tracker) são a exceção: `user_unit()` não devolve o `dashd.service` e eles são mortos pelo PID. Até 16/12 ligar o rádio do APRS com o Rádio ou o Tracker a ouvir parava o dashd inteiro, e o systemd não o voltava a arrancar.
 - **Quem usa o SDR:** o dashd procura os RTL-SDR em `/sys/bus/usb/devices` (0bda:2832/2838) e corre `sudo -n fuser /dev/bus/usb/BBB/DDD`. Os processos que não são serviços do grupo (por exemplo `rtl_tcp` ou `intercept.py`) são fechados com `sudo -n kill` depois da confirmação; os serviços do grupo são parados pelo `systemctl`.
 - **ADS-B:** o readsb só dá a posição atual (`/run/readsb/aircraft.json`). Uma thread lê-o a cada 2 s e guarda o trajeto de cada aeronave (`Tracker`, `track_minutes`), ignorando movimentos de menos de cerca de 20 m.
 - **AIS:** o serviço `ais-catcher` corre com `/etc/AIS-catcher/aiscatcher.json` e serve o visualizador web na porta 8119 (o controlo fica na 8118). O dashd lê `/api/ships.json` e os trajetos em `/api/allpath.json` (cache de 5 s).

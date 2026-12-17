@@ -2339,6 +2339,32 @@ AIS_STATUS = {0: "a navegar (motor)", 1: "fundeado", 2: "sem governo", 3: "manob
               14: "AIS-SART", 15: ""}
 
 
+_COUNTRY_FIX = {"GB": "Reino Unido", "HK": "Hong Kong", "MO": "Macau", "US": "EUA"}
+_COUNTRY_CACHE: dict[str, str] = {}
+
+
+def country_name(code: str) -> str:
+    """Nome em português de um código ISO de país (ex.: "DK" → "Dinamarca"); o próprio código se não se souber.
+    Usa o babel (python3-babel) se estiver instalado."""
+    code = (code or "").strip().upper()
+    if not code:
+        return ""
+    if code in _COUNTRY_FIX:
+        return _COUNTRY_FIX[code]
+    if code not in _COUNTRY_CACHE:
+        name = ""
+        try:
+            from babel import Locale
+            for loc in (Locale("pt", "PT"), Locale("pt")):
+                name = loc.territories.get(code) or ""
+                if name and name != code:
+                    break
+        except Exception:                       # sem babel ou locale em falta: fica o código
+            name = ""
+        _COUNTRY_CACHE[code] = name if name and name != code else code
+    return _COUNTRY_CACHE[code]
+
+
 class AisProvider(TargetMapProvider):
     NOUN, NOUN_PL = "navio", "navios"
     UNIT_DEFAULT = "ais-catcher"
@@ -2449,6 +2475,8 @@ class AisProvider(TargetMapProvider):
         kind = self.type_info(s)[0]
         spd = s.get("speed")
         parts = [kind]
+        if s.get("country"):
+            parts.append(country_name(s["country"]))
         if isinstance(spd, (int, float)):
             parts.append(kmh(spd))
         if s.get("distance") is not None:
@@ -2475,6 +2503,8 @@ class AisProvider(TargetMapProvider):
     def follow_rows(self, t):
         s = t["raw"]
         rows = [["Tipo", self.type_info(s)[0]]]
+        if s.get("country"):
+            rows.append(["Bandeira", country_name(s["country"])])
         if self.dest(s):
             rows.append(["Destino", self.dest(s)])
         if isinstance(s.get("speed"), (int, float)):
@@ -2487,8 +2517,10 @@ class AisProvider(TargetMapProvider):
     def detail_rows(self, t):
         s = t["raw"]
         rows = [["MMSI", t["id"]], ["Tipo", self.type_info(s)[0]]]
-        rows += _fmt_rows(s, [("shipname", "Nome", "{}"), ("callsign", "Indicativo", "{}"), ("imo", "IMO", "{}"),
-                              ("country", "País", "{}")])
+        rows += _fmt_rows(s, [("shipname", "Nome", "{}"), ("callsign", "Indicativo", "{}"), ("imo", "IMO", "{}")])
+        if s.get("country"):
+            cn = country_name(s["country"])
+            rows.append(["Bandeira", cn if cn == s["country"] else f"{cn} ({s['country']})"])
         if self.dest(s):
             rows.append(["Destino", self.dest(s)])
         if self.eta(s):
@@ -4446,7 +4478,11 @@ SONDE_ENV = paths.CONFIG / "sonde.env"
 
 
 def user_unit(pid: int) -> str:
-    """Serviço systemd --user do processo (ex.: dashd-sonde.service), ou ""."""
+    """Serviço systemd --user do processo (ex.: dashd-sonde.service), ou "".
+
+    Os filhos do próprio dashd (o rtl_tcp do Rádio, o satrxd do Tracker...) dão "": quem os quer parar mata o
+    processo. Antes davam "dashd.service" e ligar outro receptor parava o dashd inteiro (que já não voltava,
+    porque o systemd não reinicia um serviço parado de propósito)."""
     try:
         cg = Path(f"/proc/{pid}/cgroup").read_text()
     except OSError:
@@ -4454,7 +4490,11 @@ def user_unit(pid: int) -> str:
     if "user@" not in cg:
         return ""
     parts = [p for p in cg.strip().split("/") if p.endswith(".service") and not p.startswith("user@")]
-    return parts[-1] if parts else ""
+    unit = parts[-1] if parts else ""
+    return "" if unit in OWN_UNITS else unit
+
+
+OWN_UNITS = ("dashd.service",)
 
 
 def bearing_deg(a: tuple, b: tuple) -> float:

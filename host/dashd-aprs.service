@@ -1,0 +1,8 @@
+[Unit]
+Description=DashDeck — receptor APRS por rádio (box APRS)
+# Ligado e desligado pelo dashd (não arranca no boot): usa o RTL-SDR, partilhado com o ADS-B, o AIS e as Sondas.
+
+[Service]
+EnvironmentFile=-%h/.config/dashd/aprs.env
+ExecStart=/usr/bin/python3 -u %h/PycharmProjects/DashDeck/host/aprsrx.py
+Restart=no

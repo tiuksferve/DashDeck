@@ -82,8 +82,10 @@ void anim_offline_draw(uint32_t *buf, int w, int h, int stride, float t, int sta
 
 // ---- relógio do uConsole (tpl "clock"): faces em ecrã inteiro.
 #include "bg.h"
-#define ANIM_CLOCK_FACES 4
+#define ANIM_CLOCK_FACES 5
 #define CLK_FACE_TIMER 3
+#define CLK_FACE_RETRO 4     // digital retro em blocos, como o do DashDeck; cor em pal (toque longo muda)
+#define CLK_RETRO_PALS 6
 enum { CLK_NONE, CLK_RAIN, CLK_STORM, CLK_SNOW };   // chuva, trovoada, neve
 // zonas de toque da face do temporizador e alarme
 enum { CZ_NONE, CZ_TMIN_UP, CZ_TMIN_DN, CZ_TSEC_UP, CZ_TSEC_DN, CZ_TGO, CZ_TRESET,
@@ -109,8 +111,10 @@ typedef struct {
     int64_t tend, now;    // a contar: fim (epoch local); agora (epoch local)
     int alh, alm;
     bool alon;
+    int pal;              // face retro: cor dos píxeis (0..CLK_RETRO_PALS-1)
 } clock3_t;
 const char *anim_clock_name(int face);
+const char *anim_retro_pal_name(int pal);
 void anim_clock_draw(int face, uint32_t *buf, int w, int h, int stride, float t, const clock3_t *c);
 int anim_clock_zone(int face, int x, int y);   // zona de toque (CZ_*) na face do temporizador
 
